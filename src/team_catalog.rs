@@ -687,4 +687,251 @@ mod tests {
         ));
         assert!(Catalog::create(&other).is_err());
     }
+
+    // R2 is a deliberately synchronous, in-memory fixture policy. It models
+    // admission and a synthetic start as one operation; it does not establish
+    // distributed atomicity with a provider, or a production limiter contract.
+    mod r2 {
+        use super::*;
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Refusal {
+            Catalog,
+            Selection,
+            TeamRate,
+            TeamInflight,
+            PhysicalCapacity,
+            Clock,
+        }
+
+        #[derive(Default)]
+        struct TeamUsage {
+            starts: u32,
+            inflight: u32,
+        }
+
+        struct Policy {
+            teams: [(WorkspaceId, TeamUsage); 2],
+            window: u64,
+            physical: u32,
+            synthetic_calls: Vec<RouteId>,
+        }
+
+        // Non-cloneable completion handle, with no external effects.
+        #[derive(Debug)]
+        struct Started {
+            workspace: WorkspaceId,
+        }
+
+        impl Policy {
+            fn new(a: WorkspaceId, b: WorkspaceId) -> Self {
+                Self {
+                    teams: [(a, TeamUsage::default()), (b, TeamUsage::default())],
+                    window: 0,
+                    physical: 0,
+                    synthetic_calls: Vec::new(),
+                }
+            }
+
+            fn start(
+                &mut self,
+                catalog: &mut Catalog,
+                scope: &VerifiedScope,
+                model: &Alias,
+                requested_route: RouteId,
+                configured_routes: &[RouteId],
+                window: u64,
+            ) -> std::result::Result<Started, Refusal> {
+                // A new start always obtains current catalog evidence rather
+                // than reusing a previously projected catalog or permit.
+                catalog
+                    .allow_route(scope, model, requested_route)
+                    .map_err(|_| Refusal::Catalog)?;
+                if !configured_routes.contains(&requested_route) {
+                    return Err(Refusal::Selection);
+                }
+                if window < self.window {
+                    return Err(Refusal::Clock);
+                }
+                if window > self.window {
+                    for (_, usage) in &mut self.teams {
+                        usage.starts = 0;
+                    }
+                    self.window = window;
+                }
+                let (_, usage) = self
+                    .teams
+                    .iter_mut()
+                    .find(|(workspace, _)| *workspace == scope.workspace)
+                    .ok_or(Refusal::Catalog)?;
+                // Distinct synthetic limits: two starts per team/window,
+                // two unfinished starts per team, three unfinished globally.
+                if usage.inflight >= 2 {
+                    return Err(Refusal::TeamInflight);
+                }
+                if usage.starts >= 2 {
+                    return Err(Refusal::TeamRate);
+                }
+                if self.physical >= 3 {
+                    return Err(Refusal::PhysicalCapacity);
+                }
+                usage.starts += 1;
+                usage.inflight += 1;
+                self.physical += 1;
+                self.synthetic_calls.push(requested_route);
+                Ok(Started {
+                    workspace: scope.workspace,
+                })
+            }
+
+            fn finish(&mut self, started: Started) {
+                let (_, usage) = self
+                    .teams
+                    .iter_mut()
+                    .find(|(workspace, _)| *workspace == started.workspace)
+                    .expect("fixture start belongs to this policy");
+                usage.inflight -= 1;
+                self.physical -= 1;
+            }
+        }
+
+        #[test]
+        fn exact_selection_has_no_default_or_alternate_route() {
+            let mut f = setup();
+            let scope = f.catalog.admit(f.a, f.pa).unwrap();
+            let mut policy = Policy::new(f.a, f.b);
+            // A configured alternate alone cannot stand in for the requested
+            // route, even if it exists in another team's catalog.
+            assert_eq!(
+                policy
+                    .start(&mut f.catalog, &scope, &f.same, f.ra, &[f.rb], 0)
+                    .unwrap_err(),
+                Refusal::Selection
+            );
+            assert_eq!(
+                policy
+                    .start(&mut f.catalog, &scope, &f.same, f.rb, &[f.rb], 0)
+                    .unwrap_err(),
+                Refusal::Catalog
+            );
+            assert_eq!(
+                policy
+                    .start(&mut f.catalog, &scope, &f.online, f.cloud, &[f.cloud], 0)
+                    .unwrap_err(),
+                Refusal::Catalog
+            );
+            assert!(policy.synthetic_calls.is_empty());
+            let started = policy
+                .start(&mut f.catalog, &scope, &f.same, f.ra, &[f.rb, f.ra], 0)
+                .unwrap();
+            assert_eq!(policy.synthetic_calls, [f.ra]);
+            policy.finish(started);
+        }
+
+        #[test]
+        fn team_rate_inflight_and_global_capacity_are_distinct() {
+            let mut f = setup();
+            let a = f.catalog.admit(f.a, f.pa).unwrap();
+            let b = f.catalog.admit(f.b, f.pb).unwrap();
+            let mut p = Policy::new(f.a, f.b);
+            let a1 = p
+                .start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 0)
+                .unwrap();
+            let a2 = p
+                .start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 0)
+                .unwrap();
+            assert_eq!(
+                p.start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 0)
+                    .unwrap_err(),
+                Refusal::TeamInflight
+            );
+            let b1 = p
+                .start(&mut f.catalog, &b, &f.same, f.rb, &[f.rb], 0)
+                .unwrap();
+            assert_eq!(
+                p.start(&mut f.catalog, &b, &f.same, f.rb, &[f.rb], 0)
+                    .unwrap_err(),
+                Refusal::PhysicalCapacity
+            );
+            p.finish(a1);
+            assert_eq!(
+                p.start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 0)
+                    .unwrap_err(),
+                Refusal::TeamRate
+            );
+            let b2 = p
+                .start(&mut f.catalog, &b, &f.same, f.rb, &[f.rb], 0)
+                .unwrap();
+            assert_eq!(p.synthetic_calls, [f.ra, f.ra, f.rb, f.rb]);
+            // Starting a new window resets the rate, not outstanding work.
+            assert_eq!(
+                p.start(&mut f.catalog, &b, &f.same, f.rb, &[f.rb], 1)
+                    .unwrap_err(),
+                Refusal::TeamInflight
+            );
+            p.finish(b1);
+            let a3 = p
+                .start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 1)
+                .unwrap();
+            assert_eq!(
+                p.start(&mut f.catalog, &b, &f.same, f.rb, &[f.rb], 0)
+                    .unwrap_err(),
+                Refusal::Clock
+            );
+            p.finish(a2);
+            p.finish(a3);
+            p.finish(b2);
+            assert_eq!(p.physical, 0);
+            assert_eq!(p.synthetic_calls.len(), 5);
+        }
+
+        #[test]
+        fn revoked_then_regranted_scope_cannot_start_or_reset_team_usage() {
+            let mut f = setup();
+            let old = f.catalog.admit(f.a, f.pa).unwrap();
+            let mut p = Policy::new(f.a, f.b);
+            let first = p
+                .start(&mut f.catalog, &old, &f.same, f.ra, &[f.ra], 0)
+                .unwrap();
+            let mut writer = Catalog::open(&f.root).unwrap();
+            let revoked = writer.set_active(f.a, f.pa, old.revision, false).unwrap();
+            assert_eq!(
+                p.start(&mut f.catalog, &old, &f.same, f.ra, &[f.ra], 0)
+                    .unwrap_err(),
+                Refusal::Catalog
+            );
+            let enrolled = writer.set_active(f.a, f.pa, revoked, true).unwrap();
+            let empty = f.catalog.admit(f.a, f.pa).unwrap();
+            assert_eq!(
+                p.start(&mut f.catalog, &empty, &f.same, f.ra, &[f.ra], 0)
+                    .unwrap_err(),
+                Refusal::Catalog
+            );
+            writer
+                .replace_entitlements(f.a, f.pa, enrolled, &[(&f.same, false)])
+                .unwrap();
+            let fresh = f.catalog.admit(f.a, f.pa).unwrap();
+            assert_eq!(
+                p.start(&mut f.catalog, &old, &f.same, f.ra, &[f.ra], 0)
+                    .unwrap_err(),
+                Refusal::Catalog
+            );
+            assert_eq!(
+                p.start(&mut f.catalog, &empty, &f.same, f.ra, &[f.ra], 0)
+                    .unwrap_err(),
+                Refusal::Catalog
+            );
+            let second = p
+                .start(&mut f.catalog, &fresh, &f.same, f.ra, &[f.ra], 0)
+                .unwrap();
+            p.finish(first);
+            assert_eq!(
+                p.start(&mut f.catalog, &fresh, &f.same, f.ra, &[f.ra], 0)
+                    .unwrap_err(),
+                Refusal::TeamRate
+            );
+            p.finish(second);
+            assert_eq!(p.synthetic_calls, [f.ra, f.ra]);
+        }
+    }
 }
