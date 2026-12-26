@@ -3,13 +3,16 @@
 import argparse
 import contextlib
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import time
 from dashboard_http import MODEL, fixture_backend
 
@@ -41,7 +44,7 @@ def manage(path, payload, cookie=None):
 
 
 @contextlib.contextmanager
-def start(binary, directory, *, onboarding=True):
+def start(binary, directory, *, onboarding=True, termination=signal.SIGINT):
     env = dict(os.environ)
     env.pop("SOULSTEADS_ROUTER_DASHBOARD_AUTH", None)
     env.update(SOULSTEADS_ROUTER_DASHBOARD_PORT="4012",
@@ -66,18 +69,92 @@ def start(binary, directory, *, onboarding=True):
             yield
         finally:
             if child.poll() is None:
-                child.send_signal(signal.SIGINT)
+                child.send_signal(termination)
                 try:
                     child.wait(timeout=6)
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=5)
+        assert child.returncode == 0, "Router must shut down cleanly"
+        assert not (directory / "config.yaml.policy.sock").exists(), "policy control socket must be cleaned up"
 
 
 def catalog(key):
     status, _, data = request(4011, "/v1/models", headers={"Authorization": f"Bearer {key}"})
     assert status == 200
     return [item["id"] for item in json.loads(data)["data"]]
+
+
+def discovery_readiness(cookie):
+    attempted = []
+    with fixture_backend(health_status=503, on_post=attempted.append) as unready:
+        code, _, body = manage(FORM + "/discover", {
+            "base_url": f"http://127.0.0.1:{unready}/v1", "model": MODEL, "probe": True,
+        }, cookie)
+        assert code == 200
+        result = json.loads(body)
+        assert (result, attempted) == ({"healthy": False, "live": False, "models": [],
+                                        "capabilities": None}, [])
+    with fixture_backend(advertise=False) as empty:
+        code, _, body = manage(FORM + "/discover", {
+            "base_url": f"http://127.0.0.1:{empty}/v1",
+        }, cookie)
+        assert code == 200
+        assert json.loads(body) == {"healthy": True, "live": False, "models": [],
+                                    "capabilities": None}
+
+
+def local_save_rechecks_live_model(cookie, config, endpoint):
+    health, model = 200, MODEL
+    calls = []
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):
+            calls.append(self.path)
+            if self.path == "/health":
+                self.send_response(health)
+                self.end_headers()
+            elif self.path == "/v1/models":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"id": model}]}).encode())
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            calls.append(self.path)
+            self.send_error(500)
+
+    outcomes = {}
+    with ThreadingHTTPServer(("127.0.0.1", 0), Backend) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/v1"
+            for drift, status, advertised in [
+                ("unready", 503, MODEL), ("stale-model", 200, MODEL + "-replacement"),
+            ]:
+                health, model = 200, MODEL
+                code, _, body = manage(FORM + "/discover", {"base_url": url}, cookie)
+                assert code == 200 and json.loads(body) == {
+                    "healthy": True, "live": True, "capabilities": None,
+                    "models": [{"id": MODEL, "context_limit": None}],
+                }
+                health, model = status, advertised
+                calls.clear()
+                before = config.read_bytes()
+                code, _, _ = manage(FORM, endpoint | {"alias": drift, "base_url": url}, cookie)
+                outcomes[drift] = (code, config.read_bytes() == before, calls[:])
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+    assert outcomes == {
+        "unready": (400, True, ["/health"]),
+        "stale-model": (400, True, ["/health", "/v1/models"]),
+    }, outcomes
 
 
 def run(binary, parent, port):
@@ -126,7 +203,7 @@ def run(binary, parent, port):
         assert refusal.returncode != 0 and "control socket path is too long" in refusal.stderr
         assert "policy activated" not in refusal.stdout
     assert long_config.read_bytes() == initial_policy
-    with start(binary, state, onboarding=False):
+    with start(binary, state, onboarding=False, termination=signal.SIGTERM):
         assert manage(FORM, endpoint)[0] == 404
         status = subprocess.run([binary, "status", "--json"], env=status_env,
                                 capture_output=True, text=True, timeout=10)
@@ -141,9 +218,10 @@ def run(binary, parent, port):
         status, headers, _ = manage("/dashboard/setup", account | {"code": code})
         assert status == 204
         cookie = headers["Set-Cookie"].split(";", 1)[0]
+        discovery_readiness(cookie)
         h = {"Cookie": cookie}
         assert b"data-first-endpoint" in request(4012, "/dashboard", headers=h)[2]
-        assert json.loads(request(4012, FORM, headers=h)[2]) == {"can_save": True}
+        assert json.loads(request(4012, FORM, headers=h)[2]) == {"can_save": True, "endpoints": [], "pending_restart": False}
         assert request(4012, FORM, "POST", endpoint, h | {"Origin": "https://other.invalid"})[0] == 403
         assert request(4012, FORM, "POST", endpoint, {
             "Origin": ORIGIN, "Authorization": f"Bearer {key}",
@@ -155,13 +233,23 @@ def run(binary, parent, port):
         assert manage(FORM, endpoint, cookie)[0] == 409
         assert config.read_bytes() == edited
         config.write_bytes(initial_policy)
+        assert manage(FORM, endpoint | {"alias": "x" * 59}, cookie)[0] == 400
+        assert config.read_bytes() == initial_policy
         assert manage(FORM, endpoint, cookie)[0] == 201
         saved = config.read_bytes()
         assert saved != initial_policy and config.stat().st_mode & 0o777 == 0o600
         assert check("--check-config").returncode == 0
         assert check("reload").returncode != 0, "route and credential changes still require restart"
-        assert manage(FORM, endpoint | {"alias": "other-chat"}, cookie)[0] == 409
+        assert json.loads(request(4012, FORM, headers={"Cookie": cookie})[2])["pending_restart"] is True
+        assert manage(FORM, endpoint, cookie)[0] == 409, "duplicate alias"
         assert config.read_bytes() == saved
+        longest_alias = "x" * 58
+        assert manage(FORM, endpoint | {"alias": longest_alias}, cookie)[0] == 201
+        assert check("--check-config").returncode == 0
+        owner = {"Cookie": cookie, "Origin": ORIGIN}
+        assert request(4012, FORM, "DELETE", {"alias": longest_alias}, owner)[0] == 204
+        assert config.read_bytes() == saved, "removal restores the previous managed config"
+        local_save_rechecks_live_model(cookie, config, endpoint)
         assert catalog(key) == []
     assert not (state / "endpoints.json").exists()
     with start(binary, state):
@@ -182,24 +270,36 @@ def run(binary, parent, port):
         status, headers, _ = manage("/dashboard/login", account)
         assert status == 204
         cookie = headers["Set-Cookie"].split(";", 1)[0]
-        assert b"data-first-endpoint" not in request(4012, "/dashboard", headers={"Cookie": cookie})[2]
-        assert manage(FORM, endpoint, cookie)[0] == 404
+        assert b"data-first-endpoint" in request(4012, "/dashboard", headers={"Cookie": cookie})[2]
+        setup = json.loads(request(4012, FORM, headers={"Cookie": cookie})[2])
+        assert setup["pending_restart"] is False
+        assert [item["alias"] for item in setup["endpoints"]] == [endpoint["alias"]]
+        assert manage(FORM, endpoint, cookie)[0] == 409
+        assert request(4012, FORM, "DELETE", {"alias": endpoint["alias"]}, {"Cookie": cookie, "Origin": ORIGIN})[0] == 204
+        setup = json.loads(request(4012, FORM, headers={"Cookie": cookie})[2])
+        assert setup["pending_restart"] is True and setup["endpoints"] == []
+        assert catalog(key) == [endpoint["alias"]], "removal is not active until restart"
+    with start(binary, state):
+        assert catalog(key) == []
 
     state = parent / "soulsteads-router"
     cli("init", state)
-    args = [binary, "setup", "add-endpoint", str(state), "cli-chat",
-            endpoint["base_url"], endpoint["model"], "8192"]
     config = state / "config.yaml"
     before = config.read_bytes()
-    original = parent / "original.yaml"
-    config.rename(original)
-    for link in (config.symlink_to, lambda p: os.link(p, config)):
-        link(original)
-        assert subprocess.run(args, capture_output=True, timeout=10).returncode != 0
-        assert original.read_bytes() == before
-        config.unlink()
-    original.rename(config)
     with contextlib.ExitStack() as stack:
+        # Reserve a loopback port without listening: the CLI must work offline.
+        offline = stack.enter_context(socket.socket())
+        offline.bind(("127.0.0.1", 0))
+        args = [binary, "setup", "add-endpoint", str(state), "cli-chat",
+                f"http://127.0.0.1:{offline.getsockname()[1]}/v1", endpoint["model"], "8192"]
+        original = parent / "original.yaml"
+        config.rename(original)
+        for link in (config.symlink_to, lambda p: os.link(p, config)):
+            link(original)
+            assert subprocess.run(args, capture_output=True, timeout=10).returncode != 0
+            assert original.read_bytes() == before
+            config.unlink()
+        original.rename(config)
         writers = [stack.enter_context(subprocess.Popen(args, stdout=subprocess.DEVNULL,
                                                         stderr=subprocess.DEVNULL)) for _ in range(2)]
         try:
@@ -218,7 +318,7 @@ def run(binary, parent, port):
     assert str(state / "config.yaml") in preview and "setup start" not in preview
     with start(binary, state):
         assert catalog((state / "client.key").read_text().strip()) == ["cli-chat"]
-    print("PASS: normal config startup, one owner-only save, preserved operator edits, restart, and CLI setup")
+    print("PASS: owner-only save, readiness and model rechecks, unchanged refused writes, restart, and offline CLI")
 
 
 def run_browser(binary, parent, port):
@@ -244,8 +344,18 @@ def run_browser(binary, parent, port):
         browser("save", account | {"code": code, "endpoint": endpoint})
         assert catalog(key) == []
     with start(binary, state):
-        browser("active", account | {"endpoint": endpoint})
         assert catalog(key) == [endpoint["alias"]]
+        for _ in range(50):
+            status, headers, _ = request(4011, "/v1/chat/completions", "POST",
+                {"model": endpoint["alias"], "max_tokens": 1, "messages": [{"role": "user", "content": "Hi"}]},
+                {"Authorization": f"Bearer {key}"})
+            if status == 200:
+                break
+            assert status in (429, 503), status
+            time.sleep(0.1)
+        else:
+            raise AssertionError("browser fixture never served a chat request")
+        browser("active", account | {"endpoint": endpoint, "request_id": headers["x-request-id"]})
     print("PASS: Chromium saved an endpoint, showed restart required, and showed it active after restart")
 
 
@@ -256,9 +366,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     binary = str(Path(args.binary).resolve())
     with (
+        # Router setup needs a short canonical path for its Unix sockets.
         tempfile.TemporaryDirectory(prefix="rfe-", dir="/tmp") as directory,
         fixture_backend(complete_chat=True) as first,
-
     ):
         parent = Path(directory).resolve()
         run(binary, parent, first)

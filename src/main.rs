@@ -76,6 +76,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{info, warn};
 
 mod backend_telemetry;
+mod otel;
+mod realtime_telemetry;
 mod state;
 use state::*;
 
@@ -553,7 +555,10 @@ async fn models(State(runtime): State<Arc<Runtime>>, headers: HeaderMap) -> Resp
                 if systemone::route_allowed(&credential, alias) {
                     models.push(json!({"id":name,"object":"model","created":0,"owned_by":"soulsteads-router","model_info":{"mode":"chat","decision_backend":mode,"max_request_bytes":alias.context_limit,"supported_endpoints":["/v1/chat/completions","/v1/responses","/v1/systemone"]}}));
                 }
-            } else {
+            } else if alias
+                .enabled_routes(runtime.policy.config.routes.iter())
+                .any(|route| routing_plan::managed_route_granted(&credential.config, route))
+            {
                 models.push(json!({"id":name,"object":"model","created":0,"owned_by":"soulsteads-router","context_length":alias.context_limit,"model_info":{"mode":mode,"max_input_tokens":alias.context_limit,"max_total_tokens":alias.context_limit}}));
             }
         }
@@ -753,21 +758,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(args))
+        .block_on(async {
+            let result = run(args).await;
+            // Tonic export may still need the live Tokio runtime while the
+            // batch provider drains. Shutdown must finish before it is dropped.
+            otel::shutdown().await;
+            result
+        })
 }
+// Install signal handlers once and share the same completed future across
+// inference, browser console and optional local issuer. A late-polled
+// listener sees the already-completed shutdown instead of missing a signal.
+fn service_shutdown_signal()
+-> io::Result<impl std::future::Future<Output = ()> + Send + Clone + 'static> {
+    use futures_util::FutureExt;
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => (),
+            _ = terminate.recv() => (),
+        }
+    }
+    .shared())
+}
+
 async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     if args.first().is_some_and(|arg| arg == "hindsight") {
         return hindsight::run(&args[1..]).await;
     }
-    tracing_subscriber::fmt()
-        .json()
-        .event_format(audit_sink::formatter())
-        .with_writer(audit_sink::Sink::start(std::io::stdout())?)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "soulsteads_router=info".into()),
-        )
-        .init();
+    {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "soulsteads_router=info".into());
+        let fmt_layer = tracing_subscriber::fmt::layer()
+            .json()
+            .event_format(audit_sink::formatter())
+            .with_writer(audit_sink::Sink::start(std::io::stdout())?);
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(fmt_layer)
+            .with(otel::layer())
+            .init();
+    }
     if args.first().is_some_and(|arg| arg == "codex") {
         return codex_auth::run(&args[1..]).await;
     }
@@ -872,9 +906,8 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         .layer(axum::middleware::from_fn(request_logging::correlate));
     let epoch = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     info!(bind=%address,start_epoch=epoch,"soulsteads-router listening");
-    async fn shutdown() {
-        let _ = tokio::signal::ctrl_c().await;
-    }
+    let shutdown_signal = service_shutdown_signal()?;
+    let shutdown = || shutdown_signal.clone();
     let inference = async {
         axum::serve(listener, app)
             .with_graceful_shutdown(shutdown())
