@@ -693,6 +693,7 @@ mod tests {
     // distributed atomicity with a provider, or a production limiter contract.
     mod r2 {
         use super::*;
+        use std::sync::Arc;
 
         #[derive(Debug, PartialEq, Eq)]
         enum Refusal {
@@ -702,30 +703,53 @@ mod tests {
             TeamInflight,
             PhysicalCapacity,
             Clock,
+            StartIdExhausted,
         }
 
-        #[derive(Default)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         struct TeamUsage {
             starts: u32,
             inflight: u32,
         }
 
         struct Policy {
+            catalog_instance: Vec<u8>,
+            origin: Arc<()>,
+            next_start_id: u64,
+            active: Vec<(u64, WorkspaceId)>,
             teams: [(WorkspaceId, TeamUsage); 2],
             window: u64,
             physical: u32,
             synthetic_calls: Vec<RouteId>,
         }
 
+        #[derive(Debug, PartialEq, Eq)]
+        struct PolicySnapshot {
+            teams: [(WorkspaceId, TeamUsage); 2],
+            window: u64,
+            physical: u32,
+            next_start_id: u64,
+            active: Vec<(u64, WorkspaceId)>,
+            synthetic_calls: Vec<RouteId>,
+        }
+
         // Non-cloneable completion handle, with no external effects.
         #[derive(Debug)]
         struct Started {
+            origin: Arc<()>,
+            start_id: u64,
             workspace: WorkspaceId,
         }
 
         impl Policy {
-            fn new(a: WorkspaceId, b: WorkspaceId) -> Self {
+            fn new(catalog: &Catalog, a: WorkspaceId, b: WorkspaceId) -> Self {
                 Self {
+                    catalog_instance: catalog.instance.clone(),
+                    // Process-local identity held by the policy and its
+                    // receipts. It is not a durable/wire authorization token.
+                    origin: Arc::new(()),
+                    next_start_id: 1,
+                    active: Vec::new(),
                     teams: [(a, TeamUsage::default()), (b, TeamUsage::default())],
                     window: 0,
                     physical: 0,
@@ -742,6 +766,18 @@ mod tests {
                 configured_routes: &[RouteId],
                 window: u64,
             ) -> std::result::Result<Started, Refusal> {
+                // Numeric team/principal/route IDs may coincide in independent
+                // catalog instances. Reject foreign inputs before even changing
+                // the policy's window or usage.
+                if self.catalog_instance != catalog.instance
+                    || self.catalog_instance != scope.instance
+                    || !self
+                        .teams
+                        .iter()
+                        .any(|(workspace, _)| *workspace == scope.workspace)
+                {
+                    return Err(Refusal::Catalog);
+                }
                 // A new start always obtains current catalog evidence rather
                 // than reusing a previously projected catalog or permit.
                 catalog
@@ -775,23 +811,58 @@ mod tests {
                 if self.physical >= 3 {
                     return Err(Refusal::PhysicalCapacity);
                 }
+                let start_id = self.next_start_id;
+                self.next_start_id = start_id.checked_add(1).ok_or(Refusal::StartIdExhausted)?;
                 usage.starts += 1;
                 usage.inflight += 1;
                 self.physical += 1;
+                self.active.push((start_id, scope.workspace));
                 self.synthetic_calls.push(requested_route);
                 Ok(Started {
+                    origin: self.origin.clone(),
+                    start_id,
                     workspace: scope.workspace,
                 })
             }
 
-            fn finish(&mut self, started: Started) {
-                let (_, usage) = self
+            fn finish(&mut self, started: Started) -> std::result::Result<(), Started> {
+                // Return an intact handle to the caller on any mismatch.
+                // The genuine origin may still finish the accepted work.
+                if !Arc::ptr_eq(&self.origin, &started.origin) {
+                    return Err(started);
+                }
+                let Some(position) = self
+                    .active
+                    .iter()
+                    .position(|entry| *entry == (started.start_id, started.workspace))
+                else {
+                    return Err(started);
+                };
+                let Some((_, usage)) = self
                     .teams
                     .iter_mut()
                     .find(|(workspace, _)| *workspace == started.workspace)
-                    .expect("fixture start belongs to this policy");
+                else {
+                    return Err(started);
+                };
+                if usage.inflight == 0 || self.physical == 0 {
+                    return Err(started);
+                }
+                self.active.swap_remove(position);
                 usage.inflight -= 1;
                 self.physical -= 1;
+                Ok(())
+            }
+
+            fn snapshot(&self) -> PolicySnapshot {
+                PolicySnapshot {
+                    teams: self.teams,
+                    window: self.window,
+                    physical: self.physical,
+                    next_start_id: self.next_start_id,
+                    active: self.active.clone(),
+                    synthetic_calls: self.synthetic_calls.clone(),
+                }
             }
         }
 
@@ -799,7 +870,7 @@ mod tests {
         fn exact_selection_has_no_default_or_alternate_route() {
             let mut f = setup();
             let scope = f.catalog.admit(f.a, f.pa).unwrap();
-            let mut policy = Policy::new(f.a, f.b);
+            let mut policy = Policy::new(&f.catalog, f.a, f.b);
             // A configured alternate alone cannot stand in for the requested
             // route, even if it exists in another team's catalog.
             assert_eq!(
@@ -825,7 +896,7 @@ mod tests {
                 .start(&mut f.catalog, &scope, &f.same, f.ra, &[f.rb, f.ra], 0)
                 .unwrap();
             assert_eq!(policy.synthetic_calls, [f.ra]);
-            policy.finish(started);
+            policy.finish(started).unwrap();
         }
 
         #[test]
@@ -833,7 +904,7 @@ mod tests {
             let mut f = setup();
             let a = f.catalog.admit(f.a, f.pa).unwrap();
             let b = f.catalog.admit(f.b, f.pb).unwrap();
-            let mut p = Policy::new(f.a, f.b);
+            let mut p = Policy::new(&f.catalog, f.a, f.b);
             let a1 = p
                 .start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 0)
                 .unwrap();
@@ -853,7 +924,7 @@ mod tests {
                     .unwrap_err(),
                 Refusal::PhysicalCapacity
             );
-            p.finish(a1);
+            p.finish(a1).unwrap();
             assert_eq!(
                 p.start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 0)
                     .unwrap_err(),
@@ -869,7 +940,7 @@ mod tests {
                     .unwrap_err(),
                 Refusal::TeamInflight
             );
-            p.finish(b1);
+            p.finish(b1).unwrap();
             let a3 = p
                 .start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 1)
                 .unwrap();
@@ -878,9 +949,9 @@ mod tests {
                     .unwrap_err(),
                 Refusal::Clock
             );
-            p.finish(a2);
-            p.finish(a3);
-            p.finish(b2);
+            p.finish(a2).unwrap();
+            p.finish(a3).unwrap();
+            p.finish(b2).unwrap();
             assert_eq!(p.physical, 0);
             assert_eq!(p.synthetic_calls.len(), 5);
         }
@@ -889,7 +960,7 @@ mod tests {
         fn revoked_then_regranted_scope_cannot_start_or_reset_team_usage() {
             let mut f = setup();
             let old = f.catalog.admit(f.a, f.pa).unwrap();
-            let mut p = Policy::new(f.a, f.b);
+            let mut p = Policy::new(&f.catalog, f.a, f.b);
             let first = p
                 .start(&mut f.catalog, &old, &f.same, f.ra, &[f.ra], 0)
                 .unwrap();
@@ -924,14 +995,123 @@ mod tests {
             let second = p
                 .start(&mut f.catalog, &fresh, &f.same, f.ra, &[f.ra], 0)
                 .unwrap();
-            p.finish(first);
+            p.finish(first).unwrap();
             assert_eq!(
                 p.start(&mut f.catalog, &fresh, &f.same, f.ra, &[f.ra], 0)
                     .unwrap_err(),
                 Refusal::TeamRate
             );
-            p.finish(second);
+            p.finish(second).unwrap();
             assert_eq!(p.synthetic_calls, [f.ra, f.ra]);
+        }
+
+        #[test]
+        fn independent_catalog_with_same_numeric_ids_cannot_reset_other_policy() {
+            let mut first = setup();
+            let mut second = setup();
+            assert_eq!(
+                (first.a, first.pa, first.ra),
+                (second.a, second.pa, second.ra)
+            );
+            assert_ne!(first.catalog.instance, second.catalog.instance);
+            let a = first.catalog.admit(first.a, first.pa).unwrap();
+            let foreign = second.catalog.admit(second.a, second.pa).unwrap();
+            let mut p = Policy::new(&first.catalog, first.a, first.b);
+            let mut q = Policy::new(&second.catalog, second.a, second.b);
+            let own = p
+                .start(
+                    &mut first.catalog,
+                    &a,
+                    &first.same,
+                    first.ra,
+                    &[first.ra],
+                    0,
+                )
+                .unwrap();
+            let before = p.snapshot();
+            assert_eq!(
+                p.start(
+                    &mut second.catalog,
+                    &foreign,
+                    &second.same,
+                    second.ra,
+                    &[second.ra],
+                    7
+                )
+                .unwrap_err(),
+                Refusal::Catalog
+            );
+            assert_eq!(p.snapshot(), before);
+            assert_eq!(
+                p.start(
+                    &mut first.catalog,
+                    &foreign,
+                    &first.same,
+                    first.ra,
+                    &[first.ra],
+                    7
+                )
+                .unwrap_err(),
+                Refusal::Catalog
+            );
+            assert_eq!(p.snapshot(), before);
+            // A positive control: identical numeric IDs have independent
+            // authority and quota in their own catalog-bound policy.
+            let other = q
+                .start(
+                    &mut second.catalog,
+                    &foreign,
+                    &second.same,
+                    second.ra,
+                    &[second.ra],
+                    0,
+                )
+                .unwrap();
+            let q_before = q.snapshot();
+            let own = q.finish(own).unwrap_err();
+            assert_eq!(q.snapshot(), q_before);
+            q.finish(other).unwrap();
+            p.finish(own).unwrap();
+            assert_eq!(p.physical, 0);
+            assert_eq!(q.physical, 0);
+        }
+
+        #[test]
+        fn completion_receipt_returns_intact_from_foreign_or_wrong_start() {
+            let mut f = setup();
+            let a = f.catalog.admit(f.a, f.pa).unwrap();
+            let mut p = Policy::new(&f.catalog, f.a, f.b);
+            let mut q = Policy::new(&f.catalog, f.a, f.b);
+            let mut empty = Policy::new(&f.catalog, f.a, f.b);
+            let own = p
+                .start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 0)
+                .unwrap();
+            let other = q
+                .start(&mut f.catalog, &a, &f.same, f.ra, &[f.ra], 0)
+                .unwrap();
+            assert_eq!(own.start_id, other.start_id);
+            assert_eq!(own.workspace, other.workspace);
+            let q_before = q.snapshot();
+            let own = q.finish(own).unwrap_err();
+            assert_eq!(q.snapshot(), q_before);
+            let empty_before = empty.snapshot();
+            let own = empty.finish(own).unwrap_err();
+            assert_eq!(empty.snapshot(), empty_before);
+            // Internal synthetic negative control: origin alone is not
+            // sufficient to complete a nonexistent start ID.
+            let unmatched = Started {
+                origin: p.origin.clone(),
+                start_id: own.start_id + 1,
+                workspace: own.workspace,
+            };
+            let before = p.snapshot();
+            assert_eq!(p.finish(unmatched).unwrap_err().start_id, own.start_id + 1);
+            assert_eq!(p.snapshot(), before);
+            p.finish(own).unwrap();
+            q.finish(other).unwrap();
+            assert_eq!(p.physical, 0);
+            assert_eq!(q.physical, 0);
+            assert!(p.active.is_empty() && q.active.is_empty());
         }
     }
 }
