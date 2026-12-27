@@ -1489,6 +1489,7 @@ pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
             .filter(|route| {
                 route.enabled
                     && route.context_limit >= context
+                    && route.capabilities.iter().any(|capability| capability == "text")
                     && !matches!(
                         route.kind,
                         RouteKind::Embedding | RouteKind::Systemone | RouteKind::Cloud
@@ -1511,7 +1512,7 @@ pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
             })
             .collect();
         if routes.is_empty() {
-            return Err("auto_alias enabled but no route fits its context_limit".into());
+            return Err("auto_alias enabled but no route fits. Add a local text route that meets its context_limit".into());
         }
         config.aliases.insert(
             config.auto_alias.name.clone(),
@@ -2409,6 +2410,18 @@ mod auto_alias_tests {
             serde_json::json!({"enabled":true}),
         ).unwrap();
         assert_eq!(legacy.config.aliases["auto"].capabilities, ["text"]);
+    }
+
+    #[test]
+    fn auto_ignores_non_text_routes_before_calculating_stream_support() {
+        let mut other = route("other", "local", 8, 32768, false);
+        other["capabilities"] = serde_json::json!([]);
+        let auto = serde_json::json!({"enabled":true});
+        assert!(auto_policy(serde_json::json!([other]), auto.clone()).is_err());
+        let text = route("chat", "local", 1, 32768, true);
+        let policy = auto_policy(serde_json::json!([other, text]), auto).unwrap();
+        assert_eq!(auto_routes(&policy), [("chat", 10, false)]);
+        assert!(policy.config.aliases["auto"].streaming);
     }
 
     #[test]
