@@ -64,7 +64,7 @@ def fixture_backend(*, complete_chat=False, on_chat=None, health_status=200,
                 self.reply({}, 400)
                 return
             data = json.loads(self.rfile.read(length))
-            setup_check = complete_chat and data == {"model": MODEL, "stream": False, "max_tokens": 96,
+            setup_check = complete_chat and data == {"model": MODEL, "stream": False, "max_tokens": 256,
                                                       "messages": [{"role": "user", "content": "Reply with OK"}]}
             if data.get("model") != MODEL or (data.get("max_tokens") != client_tokens and not setup_check):
                 self.reply({}, 400)

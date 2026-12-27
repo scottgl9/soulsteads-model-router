@@ -371,7 +371,7 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
     };
     let mut probe = runtime.probes.post(format!("{base}/{path}")).json(&fixture);
     if setup_text {
-        probe = probe.timeout(first_endpoint::TEXT_CHECK_TIMEOUT);
+        probe = probe.timeout(first_endpoint::LOCAL_TEXT_CHECK_TIMEOUT);
     }
     if let Some(key) = &runtime.policy.routes[idx].key {
         probe = probe.bearer_auth(String::from_utf8_lossy(key).as_ref());

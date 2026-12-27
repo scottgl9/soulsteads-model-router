@@ -147,8 +147,9 @@ discovery reads `GET https://api.openai.com/v1/models` without sending a chat
 request. To save, explicitly allow one potentially billed text chat check for
 the selected model. Router requires that consent and a valid reply before
 saving. Consent is unchecked by default and applies only to one save attempt.
-The check uses a fixed prompt, sends no tools, and is limited to 8 seconds and up
-to 128 completion tokens for OpenAI (96 tokens for local servers). A slow or
+The text check uses a fixed prompt and sends no tools. It has a deadline of
+8 seconds and a 128-token budget for OpenAI, or 12 seconds and 256 tokens for
+local servers. A slow or
 reasoning-only reply can be inconclusive: a failed check is not proof that the
 model never supports chat. OpenAI may bill the check even if the save fails.
 The key is stored in a private `openai-<alias>.key` file beside

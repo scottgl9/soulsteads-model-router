@@ -45,8 +45,8 @@ fn valid(reply: &Value, model: &str) -> bool {
 pub(super) async fn check(client: &reqwest::Client, base_url: &str, model: &str) -> bool {
     let Ok(response) = client
         .post(format!("{base_url}/chat/completions"))
-        .timeout(Duration::from_secs(8))
-        .json(&sample(model, 192))
+        .timeout(Duration::from_secs(12))
+        .json(&sample(model, 256))
         .send()
         .await
     else {

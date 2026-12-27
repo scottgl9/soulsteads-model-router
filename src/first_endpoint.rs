@@ -412,13 +412,14 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
 pub(super) const VERIFIED_LOCAL_TEXT_ADAPTER: &str = "setup-verified-local-text";
 const OFFLINE_LOCAL_TEXT_ADAPTER: &str = "setup-local-text";
 pub(super) const TEXT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+pub(super) const LOCAL_TEXT_CHECK_TIMEOUT: Duration = Duration::from_secs(12);
 pub(super) const TEXT_CHECK_BYTES: usize = 128 * 1024;
 
 pub(super) fn text_check_payload(model: &str, openai: bool) -> serde_json::Value {
     let (budget_field, budget) = if openai {
         ("max_completion_tokens", 128)
     } else {
-        ("max_tokens", 96)
+        ("max_tokens", 256)
     };
     json!({"model":model, "messages":[{"role":"user", "content":"Reply with OK"}],
         "stream":false, (budget_field):budget})
@@ -512,7 +513,11 @@ pub(super) async fn check_endpoint_chat(
     let body = text_check_payload(model, api_key.is_some());
     let mut request = client
         .post(format!("{base_url}/chat/completions"))
-        .timeout(TEXT_CHECK_TIMEOUT);
+        .timeout(if api_key.is_some() {
+            TEXT_CHECK_TIMEOUT
+        } else {
+            LOCAL_TEXT_CHECK_TIMEOUT
+        });
     let kind = if let Some(key) = api_key {
         request = request.bearer_auth(key);
         config::RouteKind::Cloud

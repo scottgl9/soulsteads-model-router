@@ -262,7 +262,7 @@ def local_chat_compatibility(cookie, config, endpoint):
     listing = ["/health", "/v1/models"]
 
     proof = lambda model: ("/v1/chat/completions", {"model": model, "messages": [
-        {"role": "user", "content": "Reply with OK"}], "max_tokens": 96, "stream": False}, None)
+        {"role": "user", "content": "Reply with OK"}], "max_tokens": 256, "stream": False}, None)
     assert outcomes == {
         "discovery": (sorted([MODEL, *failed, *admitted]), listing),
         **{model: (400, True, listing) for model in hidden},
