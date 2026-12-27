@@ -12,6 +12,9 @@ on:
   push:
     branches: [main]
     paths:
+      - '.gitmodules'
+      - 'platform'
+      - 'scripts/verify-platform-source.sh'
       - .github/workflows/release.yml
       - scripts/build-release-bundle.sh
       - scripts/build-linux-bundle.sh
@@ -27,6 +30,9 @@ on:
       - Cargo.lock
   pull_request:
     paths:
+      - '.gitmodules'
+      - 'platform'
+      - 'scripts/verify-platform-source.sh'
       - .github/workflows/release.yml
       - scripts/build-linux-bundle.sh
       - scripts/build-release-bundle.sh
@@ -84,6 +90,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          submodules: false
+      - name: Verify reviewed Platform source and generated components
+        shell: bash
+        run: bash scripts/verify-platform-source.sh
       - name: Verify exact checkout and native runner
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
@@ -181,6 +191,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          submodules: false
+      - name: Verify reviewed Platform source and generated components
+        shell: bash
+        run: bash scripts/verify-platform-source.sh
       - name: Check existing asset manifest against GitHub
         env:
           GH_TOKEN: ${{ github.token }}
