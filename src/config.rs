@@ -50,6 +50,10 @@ pub struct Config {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AutoAlias {
+    /// Opt in to function-call requests. Only tool-capable physical routes
+    /// may serve those requests, even when other routes can accept plain text.
+    #[serde(default)]
+    pub tools: bool,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_auto_alias_name")]
@@ -67,6 +71,7 @@ impl Default for AutoAlias {
     fn default() -> Self {
         Self {
             enabled: false,
+            tools: false,
             name: default_auto_alias_name(),
             context_limit: default_auto_context(),
         }
@@ -1516,7 +1521,11 @@ pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
                 tokenizer: None,
                 endpoint: Endpoint::default(),
                 routes,
-                capabilities: vec!["text".into()],
+                capabilities: if config.auto_alias.tools {
+                    vec!["text".into(), "tools".into()]
+                } else {
+                    vec!["text".into()]
+                },
                 streaming,
             },
         );
@@ -2383,6 +2392,23 @@ mod auto_alias_tests {
             .iter()
             .map(|r| (r.route.as_str(), r.priority, r.fallback_only))
             .collect()
+    }
+
+    #[test]
+    fn auto_tools_require_opt_in_and_a_compatible_route() {
+        let text = route("basic", "local", 1, 32768, true);
+        let mut tools = route("coding", "local", 1, 32768, true);
+        tools["capabilities"] = serde_json::json!(["text", "tools"]);
+        let options = serde_json::json!({"enabled":true,"tools":true});
+        assert!(auto_policy(serde_json::json!([text]), options.clone()).is_err());
+        let policy = auto_policy(serde_json::json!([text, tools]), options).unwrap();
+        assert_eq!(policy.config.aliases["auto"].capabilities, ["text", "tools"]);
+        assert_eq!(auto_routes(&policy).len(), 2);
+        let legacy = auto_policy(
+            serde_json::json!([tools]),
+            serde_json::json!({"enabled":true}),
+        ).unwrap();
+        assert_eq!(legacy.config.aliases["auto"].capabilities, ["text"]);
     }
 
     #[test]

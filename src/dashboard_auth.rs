@@ -846,9 +846,7 @@ async fn probe_capabilities(
     let tools_request = post(
         client,
         &url,
-        json!({"model":model,"messages":[{"role":"user","content":"Call ping"}],"max_completion_tokens":budget(128),
-        "tools":[{"type":"function","function":{"name":"ping","description":"Ping","parameters":{"type":"object","properties":{}}}}],
-        "tool_choice":"required"}),
+        crate::first_endpoint_tools::sample(model, budget(128)),
         api_key,
     );
     let structured_request = post(
@@ -884,19 +882,7 @@ async fn probe_capabilities(
             .and_then(|content| content.as_str())
             .is_some_and(|content| content.trim().eq_ignore_ascii_case("OK"))
     });
-    let tools_ok = verdict(&tools, &|v| {
-        v.pointer("/choices/0/message/tool_calls")
-            .and_then(|c| c.as_array())
-            .is_some_and(|calls| {
-                matches!(calls.as_slice(), [call]
-                if call["type"] == "function"
-                && call["id"].as_str().is_some_and(|id| !id.is_empty() && id.len() <= 128)
-                && call["function"]["name"] == "ping"
-                && call["function"]["arguments"].as_str()
-                    .and_then(|args| serde_json::from_str::<serde_json::Value>(args).ok())
-                    .is_some_and(|args| args == json!({})))
-            })
-    });
+    let tools_ok = verdict(&tools, &crate::first_endpoint_tools::called_ping);
     let structured_ok = verdict(&structured, &|v| {
         v.pointer("/choices/0/message/content")
             .and_then(|c| c.as_str())

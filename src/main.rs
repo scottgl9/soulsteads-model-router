@@ -16,6 +16,7 @@ mod dashboard_auth;
 mod dashboard_onboard;
 mod embedding_audio;
 mod first_endpoint;
+mod first_endpoint_tools;
 mod key_manager;
 mod layout;
 mod status;
