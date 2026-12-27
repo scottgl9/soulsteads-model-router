@@ -31,20 +31,23 @@ pub struct PostgresProfile {
     pub ca_pem: Option<String>,
 }
 
+pub(crate) fn valid_destination(host: &str, port: u16, database: &str) -> bool {
+    (1..=253).contains(&host.len())
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".:-".contains(&b))
+        && ServerName::try_from(host).is_ok()
+        && port != 0
+        && identifier(database)
+}
+
 impl PostgresProfile {
     pub fn validate(&self) -> Result<(), Error> {
         self.roots().map(|_| ())
     }
 
     fn roots(&self) -> Result<RootCertStore, Error> {
-        if !(1..=253).contains(&self.host.len())
-            || !self
-                .host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".:-".contains(&b))
-            || ServerName::try_from(self.host.as_str()).is_err()
-            || self.port == 0
-            || !identifier(&self.database)
+        if !valid_destination(&self.host, self.port, &self.database)
             || !(1..=4096).contains(&self.password.len())
             || self.password.contains('\0')
         {

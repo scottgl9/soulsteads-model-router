@@ -6,6 +6,7 @@
   let sequence = 0;
   const actions = {
     local: 'Keep settings on this installation',
+    reset: 'Replace the local settings copy',
     join: 'Use the existing shared settings',
     create: 'Create shared settings',
     sync: 'Synchronize settings',
@@ -114,10 +115,18 @@
       const saved = next.revision > 0;
       badge.textContent = shared ? 'Shared PostgreSQL' : saved ? 'Local SQLite' : 'Local settings';
       const details = shared
-        ? `${next.host} · ${next.database} · ${next.scope}`
+        ? `${next.host}:${next.port} · ${next.database} · ${next.scope}`
         : saved ? 'SQLite on this installation' : 'Keep your settings here or share them across machines.';
       const meta = element('div',{className:'ss-st-summary'},text('strong',details),
-        note(`${next.fields} portable settings` + (shared ? ` · Last synced version ${next.shared_revision}` : '')));
+        note(`${next.fields} portable ${next.fields === 1 ? 'setting' : 'settings'}` + (shared ? ` · Last synced version ${next.shared_revision}` : '')));
+      if (next.reset_required) {
+        body.replaceChildren(meta, text('h4','The available settings have changed'),
+          note('Restore the previous fields and refresh, or review a new SQLite copy made from the current settings. Other machines and shared settings stay unchanged.'),
+          element('div',{className:'ss-st-actions'},
+            button('Review new local copy',() => preview({action:'local'}),true),
+            button('Refresh status',refresh)));
+        return;
+      }
       if (next.local_changed) meta.append(text('strong','Local changes are ready to review.'));
       const controls = element('div',{className:'ss-st-actions'});
       if (saved) controls.append(button('Review sync',() => preview({action:'sync'}),true));
@@ -196,29 +205,35 @@
     }
     function preview(intent,file) {
       return run('Checking settings and preparing your review…',async () => {
-        if (file) intent.profile.ca_pem = await file.text();
-        if (!current()) return;
+        const {host, port, database} = intent.profile ?? status;
         let result;
-        try { result = await hooks.preview(intent); }
+        try {
+          if (file) intent.profile.ca_pem = await file.text();
+          if (!current()) return;
+          result = await hooks.preview(intent);
+        }
         finally { if (intent.profile) intent.profile.password = ''; }
         if (!current()) {
           if (result?.ticket && hooks.cancel) await hooks.cancel(result.ticket);
           return;
         }
-        return () => review(result);
+        return () => review(result,{host,port,database});
       });
     }
-    function review({plan,ticket:handle}) {
+    function review({plan,ticket:handle},destination) {
       if (!handle || !Object.hasOwn(actions, plan?.action) || !Array.isArray(plan.changes)
           || !Array.isArray(plan.stored_changes)) throw new Error('Invalid review.');
       clearSecrets();
       ticket = handle;
       const heading = text('h4', actions[plan.action]);
       const summary = plan.backend === 'postgresql'
-        ? `PostgreSQL · ${plan.scope} · ${plan.shared_revision ? 'Version ' + plan.shared_revision : 'New scope'}`
+        ? `PostgreSQL · ${destination.host}:${destination.port} · ${destination.database} · ${plan.scope} · ${plan.shared_revision ? 'Version ' + plan.shared_revision : 'New scope'}`
         : 'SQLite · This installation only';
       body.replaceChildren(heading,note(summary));
-      if (plan.action === 'local' && status.backend === 'postgresql') {
+      if (plan.action === 'reset') {
+        body.append(note('The previous local copy will be replaced. Only the current settings shown below will be saved.'));
+      }
+      if (['local','reset'].includes(plan.action) && status.backend === 'postgresql') {
         body.append(note('This keeps the settings on this machine and removes its saved connection. Other machines and the shared copy stay unchanged.'));
       }
       const list = (name, changes) => {

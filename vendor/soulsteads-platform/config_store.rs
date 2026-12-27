@@ -112,6 +112,10 @@ mod settings {
         pub revision: i64,
         pub shared_revision: Option<i64>,
         pub local_changed: bool,
+        /// The product now exposes different fields. Require a fresh local
+        /// baseline before reading credentials or contacting a database.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub reset_required: bool,
         pub host: Option<String>,
         pub port: Option<u16>,
         pub database: Option<String>,
@@ -229,6 +233,30 @@ mod settings {
         Ok(())
     }
 
+    // A changed set of field IDs can be expected after editing an agent list.
+    // Validate every retained value as usual. Removed values must never be
+    // projected back to the caller or used to populate another copy.
+    fn reset_required(snapshot: &Snapshot, previous: Option<&Binding>) -> Result<bool, Error> {
+        let Some(binding) = previous else {
+            return Ok(false);
+        };
+        let saved = &binding.values;
+        let retained = snapshot
+            .fields
+            .iter()
+            .filter_map(|field| {
+                saved.get(&field.id).map(|value| Change {
+                    field: field.id.clone(),
+                    value: value.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        for part in retained.chunks(64) {
+            validate_changes(snapshot, part).map_err(|_| Error::Incompatible)?;
+        }
+        Ok(retained.len() != saved.len() || retained.len() != snapshot.fields.len())
+    }
+
     // Both sides are compared to this installation's last confirmed copy.
     // Equal edits converge. Conflicting edits require a deliberate direction.
     fn merge(base: &Values, current: &Values, stored: &Values) -> Result<Values, Error> {
@@ -256,7 +284,7 @@ mod settings {
             })
         }
 
-        fn binding(&self, snapshot: &Snapshot) -> Result<(i64, Option<Binding>), Error> {
+        fn binding(&self) -> Result<(i64, Option<Binding>), Error> {
             let Some(record) = self.local.read(&self.instance)? else {
                 return Ok((0, None));
             };
@@ -264,21 +292,24 @@ mod settings {
             if binding.version != VERSION
                 || binding.product != self.product
                 || binding.instance != self.instance
-                || binding
-                    .shared
-                    .as_ref()
-                    .is_some_and(|s| !valid_scope(&s.scope) || s.revision < 1 || s.port == 0)
+                || !(1..=256).contains(&binding.values.len())
+                || binding.shared.as_ref().is_some_and(|s| {
+                    !valid_scope(&s.scope)
+                        || s.revision < 1
+                        || !postgres::valid_destination(&s.host, s.port, &s.database)
+                        || s.trust.len() != 64
+                        || !s.trust.bytes().all(|b| b.is_ascii_hexdigit())
+                })
             {
                 return Err(Error::Incompatible);
             }
-            check_values(snapshot, &binding.values)?;
             Ok((record.revision, Some(binding)))
         }
 
         /// Does not contact PostgreSQL, even while offline.
         pub async fn status(&self, snapshot: &Snapshot) -> Result<Status, Error> {
             let current = values(snapshot)?;
-            let (revision, binding) = self.binding(snapshot)?;
+            let (revision, binding) = self.binding()?;
             let shared = binding.as_ref().and_then(|b| b.shared.as_ref());
             Ok(Status {
                 product: self.product,
@@ -293,6 +324,7 @@ mod settings {
                 revision,
                 shared_revision: shared.map(|s| s.revision),
                 local_changed: binding.as_ref().is_some_and(|b| b.values != current),
+                reset_required: reset_required(snapshot, binding.as_ref())?,
                 host: shared.map(|s| s.host.clone()),
                 port: shared.map(|s| s.port),
                 database: shared.map(|s| s.database.clone()),
@@ -322,7 +354,11 @@ mod settings {
 
         async fn prepare(&self, snapshot: &Snapshot, intent: &Intent) -> Result<Prepared, Error> {
             let current = values(snapshot)?;
-            let (revision, previous) = self.binding(snapshot)?;
+            let (revision, previous) = self.binding()?;
+            let reset = reset_required(snapshot, previous.as_ref())?;
+            if reset && !matches!(intent, Intent::Local {}) {
+                return Err(Error::Incompatible);
+            }
             let shared = previous.as_ref().and_then(|p| p.shared.as_ref());
             let (scope, profile) = match intent {
                 Intent::Local {} => ("default".into(), None),
@@ -368,10 +404,13 @@ mod settings {
                     None if matches!(intent, Intent::Connect { .. }) => None,
                     None => return Err(Error::Incompatible),
                 }
+            } else if reset {
+                None
             } else {
                 previous.as_ref().map(|p| p.values.clone())
             };
             let (action, target) = match intent {
+                Intent::Local {} if reset => ("reset", current.clone()),
                 Intent::Local {} => ("local", current.clone()),
                 Intent::Connect { .. } => match &stored {
                     Some(saved) => ("join", saved.clone()),
@@ -505,8 +544,8 @@ mod settings {
                     self.local
                         .save_profile(new_id.ok_or(Error::Invalid)?, encode(profile)?.as_bytes())?;
                 }
-                if write_remote {
-                    if let Err(err) = postgres::write(
+                let result = if write_remote {
+                    postgres::write(
                         profile,
                         self.product,
                         &plan.scope,
@@ -514,12 +553,15 @@ mod settings {
                         &document,
                     )
                     .await
-                    {
-                        if enrolling {
-                            let _ = self.local.forget_profile(new_id.ok_or(Error::Invalid)?);
-                        }
-                        return Err(err);
+                    .map(|_| ())
+                } else {
+                    Ok(())
+                };
+                if let Err(err) = result {
+                    if enrolling {
+                        let _ = self.local.forget_profile(new_id.ok_or(Error::Invalid)?);
                     }
+                    return Err(err);
                 }
             }
             let expected = (plan.revision > 0).then_some(plan.revision);

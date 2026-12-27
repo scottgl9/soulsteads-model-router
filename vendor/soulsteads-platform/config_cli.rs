@@ -206,7 +206,9 @@ pub fn status_text(status: &Status) -> String {
             status.shared_revision.unwrap_or_default()
         ),
     };
-    let hint = if status.local_changed {
+    let hint = if status.reset_required {
+        "The available settings changed. Restore the previous fields or run storage sqlite to review a new local copy. Shared settings stay unchanged."
+    } else if status.local_changed {
         "Local settings have changed. Run storage sync to review."
     } else if status.revision == 0 {
         "Choose storage sqlite or storage postgres to save a copy."
@@ -222,6 +224,7 @@ pub fn status_text(status: &Status) -> String {
 pub fn review_text(plan: &Plan) -> String {
     let action = match plan.action.as_str() {
         "local" => "Save this installation's settings in SQLite. Disconnect any shared profile.",
+        "reset" => "Replace the previous local copy with the current fields in SQLite and disconnect any shared profile. Shared settings stay unchanged.",
         "create" => "Create a shared profile from this installation's settings.",
         "join" => "Use the existing shared profile on this installation.",
         "pull" => "Restore settings from the stored copy.",
