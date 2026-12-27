@@ -99,6 +99,40 @@ delivering a response. Once a stream has started, a later interruption is
 reported to the client. Recovered servers rejoin after health and serving
 checks pass.
 
+### Use local Vela as a routing preference
+
+If Vela is already running on the Router host, preview a classification with
+sample text. The preview sends this text to Vela on `127.0.0.1:8080` without
+changing the policy or making an inference request through Router.
+
+```bash
+printf '%s\n' 'Write a haiku about the ocean.' | soulsteads-router setup vela-preview
+```
+
+To let Vela influence `auto`, choose the aliases that should handle each
+topic. Use the actual local aliases shown by your setup command. Topics
+without a preferred alias use normal auto selection.
+
+```bash
+soulsteads-router setup vela "$state" --share-last-message \
+  --code local-1 --write local-2 --general local-3
+```
+
+On the local console, open **Model endpoints → Vela routing preference**
+to preview and save the same settings. Choose a different Vela port only
+if your host runs it there. Save, then restart Router to apply. To disable
+the preference, run `soulsteads-router setup vela "$state" --disable` or
+clear the permission in the console and restart.
+
+Enabling this preference sends the most recent ordinary user message,
+up to 8192 bytes, to the local Vela service. Router skips tool continuations,
+attachments, requests with an existing affinity lease, and requests with
+fewer than two compatible local choices. Router uses normal auto selection
+when Vela is unavailable, abstains, or suggests an alias that lacks an
+eligible route. The selected route still needs authorization, capacity, and
+matching capabilities. The operator's routing receipt shows when a Vela
+preference was used.
+
 ## Use the web console
 
 You can start the console with an empty model catalog and add a backend

@@ -38,6 +38,7 @@ mod request_logging;
 mod request_validation;
 mod upstream;
 mod validation;
+mod vela;
 use request_validation::*;
 use upstream::*;
 use validation::*;

@@ -504,6 +504,7 @@
       occupancy_rank: "Capacity ranking",
       affinity_tie: "Existing affinity broke the tie",
       affinity_preferred: "Existing auto affinity preferred",
+      vela_preferred: "Local Vela suggested this route",
       capacity_exhausted: "No compatible serving slot available",
       capacity_changed: "Serving capacity changed during selection",
       priority_tie: "Configured priority broke the tie",
@@ -1932,6 +1933,16 @@
     const autoForm = byId("first-endpoint-auto-form"), autoFields = byId("first-endpoint-auto-fields");
     const autoEnabled = byId("first-endpoint-auto-enabled"), autoContext = byId("first-endpoint-auto-context");
     const autoStatus = byId("first-endpoint-auto-status");
+    const velaPanel = byId("first-endpoint-vela"), velaFields = byId("first-endpoint-vela-fields");
+    const velaForm = byId("first-endpoint-vela-form"), velaPort = byId("first-endpoint-vela-port");
+    const velaEnabled = byId("first-endpoint-vela-enabled"), velaSave = byId("first-endpoint-vela-save");
+    const velaStatus = byId("first-endpoint-vela-status"), velaResult = byId("first-endpoint-vela-result");
+    const velaPreview = byId("first-endpoint-vela-preview"), velaCheck = byId("first-endpoint-vela-check");
+    const velaText = byId("first-endpoint-vela-text");
+    const velaTargets = Object.fromEntries(["code", "write", "general"].map(topic => [
+      topic, byId(`first-endpoint-vela-${topic}`),
+    ]));
+    const topicLabels = { code: "Programming", write: "Writing", general: "General assistance" };
     const stream = byId("first-endpoint-stream"), tools = byId("first-endpoint-tools");
     const firstAuto = byId("first-endpoint-first-auto"), firstAutoWrap = byId("first-endpoint-first-auto-wrap");
     const discoveryMessage = byId("first-endpoint-discovery-status");
@@ -1960,6 +1971,10 @@
       refresh.disabled = phase !== null;
       autoFields.disabled = !snapshot?.auto?.suggested_context || needsReview || phase !== null;
       autoContext.disabled = !autoEnabled.checked;
+      velaFields.disabled = !snapshot?.can_save || needsReview || phase !== null;
+      velaSave.disabled = !snapshot?.auto?.context_limit;
+      velaCheck.disabled = velaText.disabled = !snapshot?.can_save || phase !== null;
+      for (const target of Object.values(velaTargets)) target.disabled = !velaEnabled.checked;
       firstAutoWrap.hidden = openai() || snapshot?.endpoints.some(endpoint => endpoint.provider === "local");
       for (const remove of list.querySelectorAll("button")) remove.disabled = !snapshot?.can_save || needsReview || phase !== null;
       const step = phase === "write" ? "save" : modelFields.hidden ? "connect" : model.value ? "save" : "model";
@@ -2051,6 +2066,25 @@
           : live
             ? `At last check: ${live.available} available, ${live.busy} busy, ${live.unavailable} unavailable. Streaming ${live.streaming ? "enabled" : "off"}.`
             : result.auto.suggested_context ? "Enable auto to route between eligible local endpoints." : "Add a local endpoint to enable auto.";
+      }
+      velaPanel.hidden = !result.can_save || !result.auto;
+      if (result.auto) {
+        const vela = result.auto.vela;
+        velaEnabled.checked = Boolean(vela);
+        velaPort.value = vela?.port ?? 8080;
+        for (const [topic, select] of Object.entries(velaTargets)) {
+          select.replaceChildren(placeholder("Use normal auto selection"));
+          for (const name of result.auto.candidates) {
+            const choice = element("option", name);
+            choice.value = name;
+            select.append(choice);
+          }
+          select.value = vela?.[topic] ?? "";
+        }
+        velaStatus.textContent = result.pending_restart
+          ? "Restart Router to apply saved changes."
+          : vela ? "Vela preference is enabled for ordinary auto chat requests."
+            : result.auto.context_limit ? "Vela preference is off." : "Enable auto before saving a Vela preference.";
       }
       activation.dataset.state = !result.can_save ? "readonly" : result.pending_restart === true ? "pending" : result.pending_restart === false ? "saved" : "unknown";
       activation.textContent = !result.can_save
@@ -2256,6 +2290,62 @@
       } catch {
         needsReview = true;
         autoStatus.textContent = "Could not confirm the change. Refresh endpoints before retrying.";
+      } finally { phase = null; syncControls(); }
+    });
+    velaEnabled.addEventListener("change", syncControls);
+    velaForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (velaFields.disabled || velaSave.disabled || !velaForm.reportValidity()) return;
+      const settings = velaEnabled.checked ? { port: velaPort.valueAsNumber } : null;
+      if (settings) {
+        for (const [topic, select] of Object.entries(velaTargets)) {
+          if (select.value) settings[topic] = select.value;
+        }
+        if (Object.keys(settings).length === 1) {
+          velaStatus.textContent = "Choose at least one local alias for Vela.";
+          return;
+        }
+      }
+      phase = "write"; syncControls();
+      velaStatus.textContent = "Saving Vela settings…";
+      try {
+        const response = await fetch("/dashboard/setup/vela", { ...options, method: "POST",
+          headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({ settings, share_last_message: velaEnabled.checked, revision: snapshot.auto.revision }),
+        });
+        if (!response.ok) {
+          if (response.status === 409) needsReview = true;
+          const body = await response.json().catch(() => ({}));
+          velaStatus.textContent = body.error || "Could not save Vela settings. Refresh endpoints before retrying.";
+          return;
+        }
+        await readConfig();
+      } catch {
+        needsReview = true;
+        velaStatus.textContent = "Could not confirm the change. Refresh endpoints before retrying.";
+      } finally { phase = null; syncControls(); }
+    });
+    velaPreview.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (velaCheck.disabled || !velaPreview.reportValidity() || !velaPort.reportValidity()) return;
+      phase = "preview"; syncControls();
+      velaResult.textContent = "Checking local Vela…";
+      try {
+        const response = await fetch("/dashboard/setup/vela/preview", { ...options, method: "POST",
+          headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(4000),
+          body: JSON.stringify({ port: velaPort.valueAsNumber, text: velaText.value }),
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error);
+        const topic = Object.hasOwn(topicLabels, body.topic) ? topicLabels[body.topic] : null;
+        const target = topic ? velaTargets[body.topic].value : null;
+        const confidence = Number.isFinite(body.confidence) ? ` (${Math.round(body.confidence * 100)}% confidence)` : "";
+        velaResult.textContent = topic
+          ? `${topic}${confidence}${target ? `. Preferred alias ${target}.` : ". Normal auto selection."}`
+          : "Vela abstained. Normal auto selection.";
+      } catch (error) {
+        velaResult.textContent = error instanceof TypeError || error instanceof SyntaxError
+          ? "Could not reach local Vela." : error.message || "Local Vela did not return a usable decision.";
       } finally { phase = null; syncControls(); }
     });
     discover.addEventListener("click", () => void runDiscovery(false));

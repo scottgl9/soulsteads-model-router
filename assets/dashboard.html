@@ -131,6 +131,30 @@
           <button type="submit">Save auto settings</button>
         </fieldset>
       </form>
+      <details id="first-endpoint-vela" class="endpoint-saved" hidden>
+        <summary>Vela routing preference</summary>
+        <p class="section-note">When enabled, Router sends only the latest ordinary user message, up to 8192 bytes, to Vela on <code>127.0.0.1</code>. Auto still checks route access, capabilities and current readiness.</p>
+        <form id="first-endpoint-vela-form">
+          <fieldset id="first-endpoint-vela-fields" disabled>
+            <div class="endpoint-grid">
+              <div><label for="first-endpoint-vela-port">Vela port</label>
+                <input id="first-endpoint-vela-port" type="number" min="1024" max="65535" required value="8080"></div>
+              <label><input id="first-endpoint-vela-enabled" type="checkbox"> Allow Vela to classify auto requests</label>
+              <div><label for="first-endpoint-vela-code">Programming preference</label><select id="first-endpoint-vela-code"></select></div>
+              <div><label for="first-endpoint-vela-write">Writing preference</label><select id="first-endpoint-vela-write"></select></div>
+              <div><label for="first-endpoint-vela-general">General assistance preference</label><select id="first-endpoint-vela-general"></select></div>
+            </div>
+            <button id="first-endpoint-vela-save" type="submit">Save Vela settings</button>
+          </fieldset>
+          <p id="first-endpoint-vela-status" class="section-note" role="status"></p>
+        </form>
+        <form id="first-endpoint-vela-preview">
+          <label for="first-endpoint-vela-text">Test text</label>
+          <textarea id="first-endpoint-vela-text" rows="3" maxlength="8192" required></textarea>
+          <button id="first-endpoint-vela-check" type="submit">Send test text to local Vela</button>
+          <p id="first-endpoint-vela-result" class="section-note" role="status"></p>
+        </form>
+      </details>
       <form id="first-endpoint-form" hidden>
         <ol class="endpoint-steps" aria-label="Endpoint configuration steps">
           <li data-endpoint-step="connect"><span aria-hidden="true">1</span><strong>Connect server</strong><small>Discover models</small></li>

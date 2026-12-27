@@ -52,6 +52,7 @@ enum SelectionReason {
     OccupancyRank,
     AffinityTie,
     AffinityPreferred,
+    VelaPreferred,
     PriorityTie,
     RotationTie,
     NoEligible,
@@ -82,6 +83,7 @@ impl SelectionReason {
             Self::OccupancyRank => "occupancy_rank",
             Self::AffinityTie => "affinity_tie",
             Self::AffinityPreferred => "affinity_preferred",
+            Self::VelaPreferred => "vela_preferred",
             Self::PriorityTie => "priority_tie",
             Self::RotationTie => "rotation_tie",
             Self::NoEligible => "no_eligible",
@@ -298,6 +300,7 @@ pub(super) fn cloud_route_permitted(
     kind != config::RouteKind::Cloud || (cloud_allowed && !allowed_routes.is_empty())
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct RouteSelection<'a> {
     pub(super) alias_name: &'a str,
     pub(super) alias: &'a config::Alias,
@@ -315,9 +318,18 @@ pub(super) struct RouteSelection<'a> {
     pub(super) direct_auto: bool,
 }
 
+#[cfg(test)]
 pub(super) fn select_route(
     runtime: &Runtime,
     request: RouteSelection<'_>,
+) -> std::result::Result<SelectedRoute, SelectionFailure> {
+    select_route_preferred(runtime, request, &[])
+}
+
+pub(super) fn select_route_preferred(
+    runtime: &Runtime,
+    request: RouteSelection<'_>,
+    advisory_routes: &[usize],
 ) -> std::result::Result<SelectedRoute, SelectionFailure> {
     let RouteSelection {
         alias_name,
@@ -493,6 +505,7 @@ pub(super) fn select_route(
                 let used = runtime.policy.routes[*idx].config.safe_concurrency - free;
                 (
                     preferred != Some(*idx),
+                    !advisory_routes.contains(idx),
                     used,
                     std::cmp::Reverse(free),
                     *priority,
@@ -529,6 +542,9 @@ pub(super) fn select_route(
             .map_or(SelectionReason::OnlyEligible, |other| {
                 if auto && preferred == Some(idx) && preferred != Some(other.0) {
                     return SelectionReason::AffinityPreferred;
+                }
+                if auto && advisory_routes.contains(&idx) && !advisory_routes.contains(&other.0) {
+                    return SelectionReason::VelaPreferred;
                 }
                 let free = runtime.semaphores[idx].available_permits();
                 let other_free = runtime.semaphores[other.0].available_permits();

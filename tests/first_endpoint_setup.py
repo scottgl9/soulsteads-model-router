@@ -767,6 +767,120 @@ def run_auto_concurrency(binary, parent):
     print("PASS: older auto policy upgrades its setup-client limit and serves three simultaneous requests")
 
 
+@contextlib.contextmanager
+def vela_backend(topic):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def reply(self, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            assert self.path == "/api/v1/diagnostics/models/systemone"
+            self.reply({"deployments": [{"id": "primary", "model": "primary", "family": "vela2",
+                        "ready": self.server.ready, "artifact": "/models/vela-0.3b",
+                        "question_types": ["choice"]}]})
+
+        def do_POST(self):
+            assert self.path == "/api/v1/diagnostics/models/systemone"
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert self.headers.get("Authorization") is None and self.headers.get("Cookie") is None
+            assert data["deployment"] == "primary" and data["expected_artifact"] == "/models/vela-0.3b"
+            request = data["request"]
+            assert set(request) == {"model", "questions", "state"} and request["model"] == "primary"
+            assert set(request["questions"]["task"]["criteria"]) == {"code", "write", "general"}
+            self.server.sent.append(request["state"])
+            probability = {label: 0.9 if label == topic else 0.05 for label in ("code", "write", "general")}
+            self.reply({"model": "primary", "answers": {"task": {
+                "type": "choice", "choice": topic, "probabilities": probability,
+                "confidence": self.server.confidence, "abstain_probability": 0.01,
+            }}})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.ready = True
+        server.confidence = 0.90
+        server.sent = []
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def run_vela_routing(binary, parent):
+    state = parent / "vela-routing"
+    port = unused_port()
+    with auto_backend("safe-text-first") as first, auto_backend("safe-text-second") as second, vela_backend("code") as vela:
+        urls = [f"http://127.0.0.1:{backend.server_port}" for backend in (first, second)]
+        subprocess.run([binary, "setup", "auto", *urls, "--directory", state, "--port", str(port)],
+                       check=True, capture_output=True, timeout=30)
+        config = state / "config.yaml"
+        auto = config.read_bytes()
+        settings = [binary, "setup", "vela", state, "--code", "local-2", "--port", str(vela.server_port)]
+        refusal = subprocess.run(settings, capture_output=True, timeout=10)
+        assert refusal.returncode != 0 and config.read_bytes() == auto and not vela.sent
+        subprocess.run([*settings, "--share-last-message"], check=True, capture_output=True, timeout=10)
+        assert not vela.sent, "saving Vela settings must not send any messages"
+        preview = subprocess.run([binary, "setup", "vela-preview", "--port", str(vela.server_port)],
+                                 input="Fixture text for a preview", text=True, check=True,
+                                 capture_output=True, timeout=10)
+        assert json.loads(preview.stdout)["topic"] == "code"
+        assert vela.sent == ["Fixture text for a preview"]
+        vela.sent.clear()
+
+        restricted_key = "router-fixture-restricted-unused-operator-grants"
+        file = state / "restricted.key"
+        file.touch(mode=0o600)
+        file.write_text(restricted_key + "\n")
+        value = json.loads(config.read_bytes())
+        value["credentials"].append({"name": "limited", "key_file": str(file), "aliases": ["auto"],
+                                     "class": "limited", "allowed_routes": ["setup-local-1"]})
+        config.write_text(json.dumps(value))
+        key = (state / "client.key").read_text().strip()
+
+        def chat(token, prompt):
+            status, _, body = request(port, "/v1/chat/completions", "POST", {
+                "model": "auto", "max_tokens": 16,
+                "messages": [{"role": "system", "content": "private system instruction"},
+                             {"role": "user", "content": "Earlier private test question"},
+                             {"role": "assistant", "content": "Earlier private test answer"},
+                             {"role": "user", "content": prompt}],
+            }, {"Authorization": f"Bearer {token}"})
+            assert status == 200, body
+            return json.loads(body)["choices"][0]["message"]["content"]
+
+        with start(binary, state):
+            for _ in range(50):
+                status = subprocess.run([binary, "status", config, "--json"],
+                                        capture_output=True, text=True, timeout=5)
+                if status.returncode == 0 and all(route["state"] == "serving"
+                        for route in json.loads(status.stdout)["routes"].values()):
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("Vela fixture backends did not qualify")
+            text = "fixture-client-vela-preferred"
+            assert chat(key, text) == "safe-text-second"
+            assert vela.sent == [text], "only the newest plain user message goes to Vela"
+            assert chat(restricted_key, "fixture-client-vela-restricted") == "safe-text-first"
+            assert vela.sent == [text], "a caller with one authorized route needs no classification"
+            vela.confidence = 0.20
+            assert chat(key, "fixture-client-vela-abstain") in ("safe-text-first", "safe-text-second")
+            assert vela.sent[-1] == "fixture-client-vela-abstain"
+            vela.ready = False
+            assert chat(key, "fixture-client-vela-unavailable") in ("safe-text-first", "safe-text-second")
+            assert "fixture-client-vela-unavailable" not in vela.sent
+    print("PASS: Vela preference selects a healthy route, preserves grants and text privacy, and falls back")
+
+
 def run_browser(binary, parent, port):
     state = parent / "chromium-router"
     with socket.socket() as listener:
@@ -805,8 +919,11 @@ def run_browser(binary, parent, port):
             time.sleep(0.1)
         else:
             raise AssertionError("browser fixture never served a chat request")
-        browser("active", account | {"endpoint": endpoint, "request_id": headers["x-request-id"],
-                                      "client_base_url": f"http://127.0.0.1:{inference_port}/v1"})
+        with vela_backend("write") as vela:
+            browser("active", account | {"endpoint": endpoint, "request_id": headers["x-request-id"],
+                                         "client_base_url": f"http://127.0.0.1:{inference_port}/v1",
+                                         "vela_port": vela.server_port})
+            assert vela.sent == ["Write a fixture haiku about the ocean."]
     print("PASS: Chromium saved an endpoint, showed restart required, and showed it active after restart")
 
 
@@ -828,5 +945,6 @@ if __name__ == "__main__":
         run_online_cli(binary, parent, first)
         run_auto_pool(binary, parent)
         run_auto_concurrency(binary, parent)
+        run_vela_routing(binary, parent)
         if args.browser:
             run_browser(binary, parent, first)

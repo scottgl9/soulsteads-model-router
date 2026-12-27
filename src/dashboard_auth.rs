@@ -450,6 +450,28 @@ fn setup_session(console: &Console, headers: &HeaderMap) -> Option<[u8; 32]> {
         .flatten()
 }
 
+fn with_setup_owner(
+    console: &Console,
+    session: [u8; 32],
+    write: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    // Keep session revocation ordered against the durable config write.
+    let sessions = console
+        .sessions
+        .lock()
+        .map_err(|_| io::Error::other("session state unavailable"))?;
+    if !sessions
+        .get(&session)
+        .is_some_and(|deadline| *deadline > Instant::now())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Expired session",
+        ));
+    }
+    write()
+}
+
 fn local_setup_url(console: &Console, base_url: &str) -> Option<String> {
     let base_url = normalize_local_url(base_url).ok()?;
     (!points_to_loopback_port(&base_url, console.app.current().policy.config.port)
@@ -607,6 +629,104 @@ async fn save_setup_auto(
             problem(StatusCode::UNAUTHORIZED, "Sign in to configure auto.")
         }
         _ => unavailable(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VelaSetup {
+    settings: Option<crate::vela::Settings>,
+    share_last_message: bool,
+    revision: String,
+}
+
+async fn save_setup_vela(
+    State(console): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<VelaSetup>,
+) -> Response {
+    if !console.first_endpoint {
+        return problem(StatusCode::NOT_FOUND, "Endpoint setup is disabled.");
+    }
+    let Some(session) = setup_session(&console, &headers) else {
+        return problem(StatusCode::UNAUTHORIZED, "Sign in to configure Vela.");
+    };
+    if input.settings.is_some() && !input.share_last_message {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Confirm sharing the latest ordinary user message with local Vela.",
+        );
+    }
+    if input.revision.len() != 64
+        || !input
+            .revision
+            .bytes()
+            .all(|value| value.is_ascii_hexdigit())
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Refresh endpoints before saving Vela settings.",
+        );
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        with_setup_owner(&console, session, || {
+            crate::first_endpoint::set_vela(
+                &console.app.path,
+                input.settings,
+                Some(&input.revision),
+            )
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::AlreadyExists => problem(
+            StatusCode::CONFLICT,
+            "The saved configuration changed. Refresh before saving Vela.",
+        ),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => problem(
+            StatusCode::BAD_REQUEST,
+            "Enable auto and choose a matching local alias for at least one Vela topic.",
+        ),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+            problem(StatusCode::UNAUTHORIZED, "Sign in to configure Vela.")
+        }
+        _ => unavailable(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VelaPreview {
+    port: u16,
+    text: String,
+}
+
+async fn preview_setup_vela(
+    State(console): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<VelaPreview>,
+) -> Response {
+    if !console.first_endpoint {
+        return problem(StatusCode::NOT_FOUND, "Endpoint setup is disabled.");
+    }
+    if setup_session(&console, &headers).is_none() {
+        return problem(StatusCode::UNAUTHORIZED, "Sign in to try Vela.");
+    }
+    match crate::vela::preview(input.port, &input.text).await {
+        Ok(preview) => Json(preview).into_response(),
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => problem(
+            StatusCode::BAD_REQUEST,
+            "Use a valid local port and up to 8192 bytes of test text.",
+        ),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => problem(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Local Vela is busy. Try again shortly.",
+        ),
+        Err(_) => problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Local Vela did not return a usable decision.",
+        ),
     }
 }
 
@@ -1139,6 +1259,7 @@ pub(super) async fn from_env(
             post(discover_endpoint),
         )
         .route("/dashboard/setup/auto", post(save_setup_auto))
+        .route("/dashboard/setup/vela", post(save_setup_vela))
         .route("/dashboard/routing/reload", post(reload::handle))
         .route("/favicon.svg", get(dashboard::favicon))
         .route("/favicon.png", get(dashboard::product_tile))
@@ -1146,6 +1267,10 @@ pub(super) async fn from_env(
         .route("/assets/dashboard.js", get(dashboard::javascript))
         .route("/assets/dashboard-login.js", get(dashboard::login_script))
         .layer(DefaultBodyLimit::max(4096))
+        .route(
+            "/dashboard/setup/vela/preview",
+            post(preview_setup_vela).layer(DefaultBodyLimit::max(56 * 1024)),
+        )
         .route(
             "/dashboard/routing/validate",
             post(validate_routing_draft).layer(DefaultBodyLimit::max(256 * 1024)),

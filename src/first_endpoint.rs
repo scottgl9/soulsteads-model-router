@@ -33,6 +33,9 @@ const SETUP_USAGE: &str = "Usage:
   soulsteads-router setup auto BASE_URL [BASE_URL ...] [--directory DIR]
       [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools]
   soulsteads-router setup auto [DIR] [--context TOKENS | --disable]
+  soulsteads-router setup vela [DIR] --share-last-message [--code ALIAS] [--write ALIAS] [--general ALIAS] [--port PORT]
+  soulsteads-router setup vela [DIR] --disable
+  soulsteads-router setup vela-preview [--port PORT] < SAMPLE_TEXT
   soulsteads-router setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT";
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -182,6 +185,7 @@ struct ManagedSetup {
     port: u16,
     endpoints: Vec<FirstEndpoint>,
     auto_context: Option<u32>,
+    vela: Option<crate::vela::Settings>,
 }
 
 impl ManagedSetup {
@@ -304,6 +308,9 @@ fn policy(dir: &Path, managed: &ManagedSetup, include_pool_limit: bool) -> io::R
         if managed.auto_candidates(context).any(|e| e.tools) {
             value["auto_alias"]["tools"] = json!(true);
         }
+        if let Some(vela) = &managed.vela {
+            value["auto_alias"]["vela"] = serde_json::to_value(vela)?;
+        }
     }
     let mut bytes = serde_json::to_vec_pretty(&value)?;
     bytes.push(b'\n');
@@ -390,10 +397,15 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
                 .ok_or_else(conflict)
         })
         .transpose()?;
+    let vela = value["auto_alias"]
+        .get("vela")
+        .map(|settings| serde_json::from_value(settings.clone()).map_err(|_| conflict()))
+        .transpose()?;
     let managed = ManagedSetup {
         port,
         endpoints,
         auto_context,
+        vela,
     };
     // Accept only configs this setup flow generated (including the legacy
     // single local-server route), never arbitrary operator config.
@@ -905,6 +917,7 @@ pub(super) struct AutoSetupStatus {
     streaming: bool,
     tools: bool,
     revision: String,
+    vela: Option<crate::vela::Settings>,
 }
 
 pub(super) fn setup_status(
@@ -955,6 +968,7 @@ pub(super) fn setup_status(
             .map(|endpoint| endpoint.alias.clone())
             .collect(),
         revision: revision(&bytes),
+        vela: managed.vela,
     };
     Ok((managed.endpoints, pending, auto))
 }
@@ -1087,8 +1101,23 @@ pub(super) fn set_auto(
                     .ok_or_else(|| invalid("Add a local text endpoint before enabling auto."))?,
             )
         } else {
+            managed.vela = None;
             None
         };
+        Ok(None)
+    })
+}
+
+pub(super) fn set_vela(
+    config: &Path,
+    settings: Option<crate::vela::Settings>,
+    expected_revision: Option<&str>,
+) -> io::Result<()> {
+    write_managed(config, expected_revision, |_, managed| {
+        if settings.is_some() && managed.auto_context.is_none() {
+            return Err(invalid("Enable auto before configuring Vela."));
+        }
+        managed.vela = settings;
         Ok(None)
     })
 }
@@ -1117,7 +1146,8 @@ fn write_managed(
     let delete_key_after_publish = change(&dir, &mut managed)?;
     let bytes = policy(&path, &managed, true)?;
     let parsed = serde_yaml::from_slice(&bytes).map_err(io::Error::other)?;
-    config::load_parsed(parsed).map_err(io::Error::other)?;
+    config::load_parsed(parsed)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let name =
         CString::new(format!(".config-{}.tmp", random_token()?)).map_err(io::Error::other)?;
     let staged = write_new(&dir, &name, &bytes)?.metadata()?;
@@ -1258,6 +1288,7 @@ fn init_setup(
         port,
         endpoints,
         auto_context: None,
+        vela: None,
     };
     if auto {
         managed.auto_context = Some(
@@ -1646,6 +1677,29 @@ pub(super) async fn run(args: &[String]) -> io::Result<()> {
             Ok(())
         }
         [command, options @ ..] if command == "auto" => setup_auto(options).await,
+        [command, options @ ..] if command == "vela" => {
+            let (directory, settings) = crate::vela::cli_settings(options)?;
+            let path = selected_path(directory)?.join("config.yaml");
+            let enabled = settings.is_some();
+            set_vela(&path, settings, None)?;
+            println!(
+                "Saved Vela {}. Restart Router to apply the change.",
+                if enabled { "enabled" } else { "disabled" }
+            );
+            Ok(())
+        }
+        [command, options @ ..] if command == "vela-preview" => {
+            let port = match options {
+                [] => crate::local_decision::DEFAULT_PORT,
+                [flag, port] if flag == "--port" => parse_port(port)?,
+                _ => return Err(invalid(SETUP_USAGE)),
+            };
+            let mut text = String::new();
+            io::stdin().take(8193).read_to_string(&mut text)?;
+            let preview = crate::vela::preview(port, &text).await?;
+            println!("{}", serde_json::to_string_pretty(&preview)?);
+            Ok(())
+        }
         [command, base_url, options @ ..] if command == "connect" => {
             connect_local(base_url, options).await
         }

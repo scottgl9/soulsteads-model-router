@@ -211,6 +211,18 @@ try {
     await panel.getByLabel(/Offer auto to the setup client/).check();
     await panel.getByRole("button", { name: "Save auto settings" }).click();
     await panel.getByText(/match the running configuration/i).waitFor();
+    await panel.getByText("Vela routing preference", { exact: true }).click();
+    await panel.getByLabel("Vela port", { exact: true }).fill(String(fixture.vela_port));
+    await panel.getByLabel("Test text", { exact: true }).fill("Write a fixture haiku about the ocean.");
+    await panel.getByRole("button", { name: "Send test text to local Vela" }).click();
+    await panel.locator("#first-endpoint-vela-result").getByText(/Writing .*confidence/).waitFor();
+    await panel.getByLabel("Allow Vela to classify auto requests").check();
+    await panel.getByLabel("Writing preference", { exact: true }).selectOption(endpoint.alias);
+    await panel.getByRole("button", { name: "Save Vela settings" }).click();
+    await panel.locator("#first-endpoint-vela-status").getByText(/Restart Router/).waitFor();
+    await panel.getByLabel("Allow Vela to classify auto requests").uncheck();
+    await panel.getByRole("button", { name: "Save Vela settings" }).click();
+    await panel.locator("#first-endpoint-vela-status").getByText("Vela preference is off.", { exact: true }).waitFor();
     await chooseSection("Request telemetry");
     const search = page.getByRole("searchbox", { name: "Search recent events" });
     const telemetry = page.getByRole("region", { name: "Live request telemetry" });

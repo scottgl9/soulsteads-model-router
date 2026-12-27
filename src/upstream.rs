@@ -331,6 +331,41 @@ pub(super) async fn forward_validated(
         .config
         .class_timeout_budgets
         .get(&credential.class);
+    let request_selection = RouteSelection {
+        alias_name,
+        alias,
+        stream,
+        required_context,
+        needs,
+        excluded: &[],
+        affinity_key: affinity,
+        allowed_routes: &credential.allowed_routes,
+        cloud_allowed: credential.cloud_allowed,
+        queue_window: None,
+        request_window: direct_auto.then(|| {
+            (
+                started,
+                Duration::from_secs(
+                    budget.map_or(policy.total_seconds, |budget| budget.total_seconds),
+                ),
+            )
+        }),
+        direct_auto,
+    };
+    let advisory_routes = if direct_auto
+        && matches!(contract, ResponseContract::Chat)
+        && runtime.policy.config.auto_alias.vela.is_some()
+    {
+        crate::vela::preferred_routes(
+            runtime,
+            request,
+            &request_selection,
+            policy.remaining(budget, started).unwrap_or_default(),
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     loop {
         if policy.remaining(budget, started).is_none() {
             return Err(json_error(
@@ -365,29 +400,14 @@ pub(super) async fn forward_validated(
             });
         }
         let selected =
-            match select_route(
+            match select_route_preferred(
                 runtime,
                 RouteSelection {
-                    alias_name,
-                    alias,
-                    stream,
-                    required_context,
-                    needs,
                     excluded: &tried,
-                    affinity_key: affinity,
-                    allowed_routes: &credential.allowed_routes,
-                    cloud_allowed: credential.cloud_allowed,
                     queue_window: queue_started.map(|since| (since, queue_wait)),
-                    request_window: direct_auto.then(|| {
-                        (
-                            started,
-                            Duration::from_secs(
-                                budget.map_or(policy.total_seconds, |budget| budget.total_seconds),
-                            ),
-                        )
-                    }),
-                    direct_auto,
+                    ..request_selection
                 },
+                &advisory_routes,
             ) {
                 Ok(candidate) => candidate,
                 Err(failure) => {

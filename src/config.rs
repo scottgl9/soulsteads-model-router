@@ -50,6 +50,9 @@ pub struct Config {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AutoAlias {
+    /// Optional host-local Vela preference for ordinary auto chat requests.
+    #[serde(default)]
+    pub(crate) vela: Option<crate::vela::Settings>,
     /// Opt in to function-call requests. Only tool-capable physical routes
     /// may serve those requests, even when other routes can accept plain text.
     #[serde(default)]
@@ -70,6 +73,7 @@ fn default_auto_context() -> u32 {
 impl Default for AutoAlias {
     fn default() -> Self {
         Self {
+            vela: None,
             enabled: false,
             tools: false,
             name: default_auto_alias_name(),
@@ -1533,6 +1537,9 @@ pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
                 streaming,
             },
         );
+    }
+    if let Some(settings) = &config.auto_alias.vela {
+        crate::vela::validate_settings(settings, &config, generated_auto_alias.as_deref())?;
     }
     validate_provider_identity(&config)?;
     let key_snapshot = if let Some(path) = config.key_store_path()? {
