@@ -113,6 +113,11 @@
       <p class="section-note">Check a model server, choose what to route, and save it. Saving changes the configuration, not the running Router.</p>
       <p id="first-endpoint-activation" class="section-note endpoint-activation" role="status" data-state="checking">Checking the saved configuration…</p>
       <div class="endpoint-saved"><h3>Saved endpoints</h3><div id="first-endpoint-list"></div></div>
+      <div id="first-endpoint-client" class="section-note" hidden>
+        <h3>Connect a local client</h3>
+        <p>Use <code id="first-endpoint-client-url"></code> and a saved alias as the model ID. The inference key is in <code>client.key</code> beside <code>config.yaml</code>. Check <strong>Routes</strong> for current readiness.</p>
+        <p>For a local alias in Agent Harness or Messaging, choose OpenAI-compatible Chat Completions with tools and streaming turned off.</p>
+      </div>
       <form id="first-endpoint-form" hidden>
         <ol class="endpoint-steps" aria-label="Endpoint configuration steps">
           <li data-endpoint-step="connect"><span aria-hidden="true">1</span><strong>Connect server</strong><small>Discover models</small></li>
@@ -130,7 +135,7 @@
             </div>
             <div><label for="first-endpoint-url">Server URL</label>
               <input id="first-endpoint-url" name="base_url" type="url" required placeholder="Paste your model server URL" aria-describedby="first-endpoint-url-help">
-              <small id="first-endpoint-url-help">Use HTTP with a numeric loopback or Tailnet IPv4 address, explicit port, and <code>/v1</code>.</small>
+              <small id="first-endpoint-url-help">Use HTTP with a numeric loopback or Tailnet IPv4 address and an explicit port. Router adds <code>/v1</code> if omitted.</small>
             </div>
             <div id="first-endpoint-openai-key-wrap" hidden>
               <label for="first-endpoint-api-key">OpenAI API key</label>

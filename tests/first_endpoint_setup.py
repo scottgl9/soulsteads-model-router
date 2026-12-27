@@ -81,8 +81,8 @@ def start(binary, directory, *, onboarding=True, termination=signal.SIGINT):
         assert not (directory / "config.yaml.policy.sock").exists(), "policy control socket must be cleaned up"
 
 
-def catalog(key):
-    status, _, data = request(4011, "/v1/models", headers={"Authorization": f"Bearer {key}"})
+def catalog(key, port=4011):
+    status, _, data = request(port, "/v1/models", headers={"Authorization": f"Bearer {key}"})
     assert status == 200
     return [item["id"] for item in json.loads(data)["data"]]
 
@@ -398,7 +398,10 @@ def run(binary, parent, port):
         discovery_readiness(cookie)
         h = {"Cookie": cookie}
         assert b"data-first-endpoint" in request(4012, "/dashboard", headers=h)[2]
-        assert json.loads(request(4012, FORM, headers=h)[2]) == {"can_save": True, "endpoints": [], "pending_restart": False}
+        assert json.loads(request(4012, FORM, headers=h)[2]) == {
+            "can_save": True, "endpoints": [], "pending_restart": False,
+            "client_base_url": "http://127.0.0.1:4011/v1",
+        }
         assert request(4012, FORM, "POST", endpoint, h | {"Origin": "https://other.invalid"})[0] == 403
         assert request(4012, FORM, "POST", endpoint, {
             "Origin": ORIGIN, "Authorization": f"Bearer {key}",
@@ -501,16 +504,99 @@ def run(binary, parent, port):
     print("PASS: owner-only save, chat model filtering and proof, cloud consent, restart, and offline CLI")
 
 
+def run_online_cli(binary, parent, upstream_port):
+    home = parent / "cli-home"
+    home.mkdir(mode=0o700)
+    shared = home / ".soulsteads"
+    shared.mkdir(mode=0o755)
+    shared.chmod(0o755)
+    state = shared / "router"
+    env = dict(os.environ, HOME=str(home))
+    origin = f"http://127.0.0.1:{upstream_port}"
+
+    def invoke(*args):
+        return subprocess.run([binary, "setup", *args], env=env, text=True, capture_output=True, timeout=20)
+
+    listing = invoke("discover", origin)
+    assert listing.returncode == 0, listing.stderr
+    assert json.loads(listing.stdout) == {
+        "base_url": origin + "/v1", "models": [{"id": MODEL, "context_limit": None}],
+    }
+    assert not state.exists()
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        inference_port = listener.getsockname()[1]
+        base = ["connect", origin + "/v1/", "--port", str(inference_port)]
+        refused = invoke(*base, "--context", "8192")
+        assert refused.returncode != 0 and "Choose --port" in refused.stderr and not state.exists()
+
+    unknown = invoke(*base, "--model", "unknown", "--context", "8192")
+    assert unknown.returncode != 0 and "not a selectable chat candidate" in unknown.stderr and not state.exists()
+    missing_limit = invoke(*base)
+    assert missing_limit.returncode != 0 and "--context" in missing_limit.stderr and not state.exists()
+
+    completed = invoke(*base, "--context", "8192", "--alias", "cli-live", "--lanes", "2")
+    assert completed.returncode == 0, completed.stderr
+    assert "Verified text chat" in completed.stdout and "Client model alias: cli-live" in completed.stdout
+    assert f"http://127.0.0.1:{inference_port}/v1" in completed.stdout
+    assert shared.stat().st_mode & 0o777 == 0o755 and state.stat().st_mode & 0o777 == 0o700
+    config = state / "config.yaml"
+    previous = config.read_bytes()
+    policy = json.loads(previous)
+    assert policy["port"] == inference_port
+    assert policy["routes"][0]["base_url"] == origin + "/v1"
+    assert policy["routes"][0]["safe_concurrency"] == 2
+    assert policy["routes"][0]["adapter_version"] == "setup-verified-local-text"
+    key_file = state / "client.key"
+    key = key_file.read_text().strip()
+    assert key not in completed.stdout + completed.stderr
+    refused = invoke(*base, "--context", "8192")
+    assert refused.returncode != 0 and "already exists" in refused.stderr
+    assert config.read_bytes() == previous and key_file.read_text().strip() == key
+
+    client_origin = f"http://127.0.0.1:{inference_port}/v1"
+    with start(binary, state):
+        assert catalog(key, inference_port) == ["cli-live"]
+        code = (state / "dashboard" / "setup-code").read_text().strip()
+        status, headers, _ = manage("/dashboard/setup", {
+            "code": code, "username": "cli-owner", "password": "fixture-only router password",
+        })
+        assert status == 204
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        status, _, body = manage(FORM + "/discover", {"base_url": client_origin}, cookie)
+        assert status == 400 and b"separate from Router" in body
+        data = json.loads(request(4012, FORM, headers={"Cookie": cookie})[2])
+        assert data["client_base_url"] == client_origin and data["pending_restart"] is False
+        for _ in range(50):
+            status, _, body = request(inference_port, "/v1/chat/completions", "POST", {
+                "model": "cli-live", "max_tokens": 16, "messages": [{"role": "user", "content": "Hi"}],
+            }, {"Authorization": f"Bearer {key}"})
+            if status == 200:
+                assert json.loads(body)["choices"][0]["message"]["content"] == "ok"
+                break
+            assert status in (429, 503), status
+            time.sleep(0.1)
+        else:
+            raise AssertionError("online CLI endpoint never served chat")
+    print("PASS: live CLI discovery and one-step setup, private defaults, custom listener and first reply")
+
+
 def run_browser(binary, parent, port):
     state = parent / "chromium-router"
-    subprocess.run([binary, "setup", "init", str(state)], check=True, capture_output=True, timeout=10)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        inference_port = listener.getsockname()[1]
+    subprocess.run([binary, "setup", "init", str(state), "--port", str(inference_port)],
+                   check=True, capture_output=True, timeout=10)
     browser_tmp = parent / "t"
     browser_tmp.mkdir(mode=0o700)
     env = dict(os.environ, TMPDIR="/proc/self/cwd/t" if sys.platform == "linux" else str(browser_tmp))
     if module := env.get("SOULSTEADS_PLAYWRIGHT_MODULE"):
         env["SOULSTEADS_PLAYWRIGHT_MODULE"] = str(Path(module).resolve())
     driver = Path(__file__).resolve().with_name("first_endpoint_browser.mjs")
-    endpoint = {"alias": "browser-chat", "base_url": f"http://127.0.0.1:{port}/v1",
+    endpoint = {"alias": "browser-chat", "base_url": f"http://127.0.0.1:{port}",
                 "model": MODEL, "context_limit": 8192}
     account = {"username": "fixture-owner", "password": "fixture-only-browser-passphrase"}
 
@@ -522,11 +608,11 @@ def run_browser(binary, parent, port):
     with start(binary, state):
         code = (state / "dashboard" / "setup-code").read_text().strip()
         browser("save", account | {"code": code, "endpoint": endpoint})
-        assert catalog(key) == []
+        assert catalog(key, inference_port) == []
     with start(binary, state):
-        assert catalog(key) == [endpoint["alias"]]
+        assert catalog(key, inference_port) == [endpoint["alias"]]
         for _ in range(50):
-            status, headers, _ = request(4011, "/v1/chat/completions", "POST",
+            status, headers, _ = request(inference_port, "/v1/chat/completions", "POST",
                 {"model": endpoint["alias"], "max_tokens": 16, "messages": [{"role": "user", "content": "Hi"}]},
                 {"Authorization": f"Bearer {key}"})
             if status == 200:
@@ -535,7 +621,8 @@ def run_browser(binary, parent, port):
             time.sleep(0.1)
         else:
             raise AssertionError("browser fixture never served a chat request")
-        browser("active", account | {"endpoint": endpoint, "request_id": headers["x-request-id"]})
+        browser("active", account | {"endpoint": endpoint, "request_id": headers["x-request-id"],
+                                      "client_base_url": f"http://127.0.0.1:{inference_port}/v1"})
     print("PASS: Chromium saved an endpoint, showed restart required, and showed it active after restart")
 
 
@@ -554,5 +641,6 @@ if __name__ == "__main__":
     ):
         parent = Path(directory).resolve()
         run(binary, parent, first)
+        run_online_cli(binary, parent, first)
         if args.browser:
             run_browser(binary, parent, first)

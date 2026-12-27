@@ -82,11 +82,11 @@ configure your first real route.
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 
-**No model server yet?** Empty-start onboarding is available in a current
-source build, not in v0.4.0. Follow [Connect your first model server](docs/FIRST-RUN.md)
-to build Router, run `soulsteads-router setup init DIR` and open the local
-console without a configured endpoint. You can register a model server
-when it is ready; until then Router cannot serve inference.
+With a current source build, `soulsteads-router setup connect http://127.0.0.1:8000`
+can discover, verify and configure a running model server in one step.
+Use its printed address, model alias and key file in a local client. To
+start with an empty console, use `soulsteads-router setup init`.
+[Connect your first model server and try a reply](docs/FIRST-RUN.md)
 
 ## Guides
 

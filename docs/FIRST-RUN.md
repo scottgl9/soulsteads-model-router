@@ -2,40 +2,66 @@
 
 [Back to all guides](README.md)
 
-**Goal:** create a private empty router, register one already-running model server, then prove that an authorized client can get a reply. Choose the web console or the local CLI; both save the same kind of ordinary config.
+Connect one already-running model server to a private Router, then send a
+first request through it. The CLI and web console use the same route and
+model checks.
 
 This guide requires a build with `soulsteads-router setup`. The published
 Bash installer currently pins v0.4.0, which does not have this command.
-If you already run a model server, use the
-[release quickstart](SETUP.md#quickstart-with-a-release-binary) instead.
+For v0.4.0, use the [release quickstart](SETUP.md#quickstart-with-a-release-binary).
 
-To start with an empty model catalog today, [build Router from its current
-source checkout](SETUP.md#1-build), then use the compiled binary:
+[Build Router from its current source checkout](SETUP.md#1-build) and put the
+compiled binary on your PATH.
 
 ```bash
 export PATH="$PWD/target/release:$PATH"
 soulsteads-router setup --help
 ```
 
-Router does not download or run models. You can open its console now, but
-inference only works after you register and start a compatible model server.
+## Connect from the terminal
 
-## Create a normal Router config
+Use your running model server's HTTP address. A numeric loopback or Tailnet
+IPv4 address with an explicit port works with or without the `/v1` suffix.
 
-The [published installer](../README.md#install-model-router) installs the
-binary only, and the current pinned release cannot initialize an empty Router.
-With the source build on PATH as described above, run:
+```bash
+state="$HOME/.soulsteads/router"
+soulsteads-router setup connect http://127.0.0.1:8000
+```
+
+This checks the server's health and chat model catalog, sends the selected
+model one short text request, and creates the private Router configuration
+after a valid reply. Run the printed command to start Router. The default
+client address is `http://127.0.0.1:4011/v1` and the model alias is
+`local-chat`. To select a different listener or alias, pass `--port` or
+`--alias`. For a custom state directory, set `state` to your path and pass
+`--directory "$state"`. `--lanes`
+sets the concurrency limit. The default is one lane. To add another endpoint
+to a saved setup, use the web console or the offline command below.
+
+If the server lists more than one candidate, inspect the catalog and pass
+`--model` with the exact ID. The reported context limit is a server hint.
+Use `--context` to set a tested limit or to provide one when the catalog
+omits it.
+
+```bash
+soulsteads-router setup discover http://127.0.0.1:8000
+soulsteads-router setup connect http://127.0.0.1:8000 --model YOUR_MODEL_ID --context 8192
+```
+
+## Use the web console
+
+You can start the console with an empty model catalog and add a backend
+when it is ready. With the source build on PATH, run the following.
 
 ```bash
 state="$HOME/.soulsteads/router"
 soulsteads-router setup init
 ```
 
-This creates a new private directory with an ordinary `config.yaml` and a
-private `client.key`. Pass an explicit new directory to `setup init DIR` to select another location. It refuses to replace an existing directory. Don't run
-`setup init` again on restart. The initial model catalog is empty.
-
-## Use the web console
+This creates a new private directory with an ordinary `config.yaml` and
+`client.key`. Pass a new directory to `setup init DIR` for a separate
+configuration, or `--port PORT` to select a different inference
+port. On restart, use the existing config file.
 
 Start the Router with its ordinary config command and opt into first-endpoint
 onboarding on the local console:
@@ -52,7 +78,8 @@ operator account. On later sign-ins use your operator credential, not that
 code or the inference key.
 
 In **Model endpoints**, choose **Local / Tailnet server** or **OpenAI cloud**,
-then use **Check live models**. Local chat discovery requires a healthy
+then use **Check live models**. For a local server, enter its numeric HTTP
+address and port. Router adds `/v1` when needed. Local discovery requires a healthy
 `GET /health` and a model advertised by `GET /v1/models`. Router filters out
 known non-chat models, but the listing is only a list of candidates: it does
 not verify that a model can reply. Choose a model,
@@ -89,21 +116,20 @@ does not restart Router. The form is only available on the local console for
 initial setup, not behind an HTTPS proxy, with Manager launch, or with browser
 routing reload enabled.
 
-## Or use the local CLI
+## Register a local endpoint offline
 
 ```bash
 soulsteads-router setup add-endpoint "$state" local-chat http://127.0.0.1:8000/v1 YOUR_MODEL_ID 8192
 ```
 
-The CLI path supports a text-chat route at a numeric loopback or Tailnet IPv4
+The offline command adds a text-chat route at a numeric loopback or Tailnet IPv4
 HTTP URL with an explicit port and `/v1`, without upstream credentials.
 OpenAI cloud registration is currently through the web console.
 Router sends inference only after the server passes its health check. The
 default is `GET /health` on the same server, outside `/v1`. If your server uses
 a different readiness path (for example, `/ready`), save the endpoint first,
 then set `health_path` on its entry under `routes` in `config.yaml` before
-starting Router. The CLI does not probe the server; use it to register a
-local chat server whose health check is not `/health`.
+starting Router. The offline command also works before the backend has started.
 
 To add more routes or configure credentials or tools, edit a
 [normal Router config](SETUP.md#prerequisites).
@@ -119,9 +145,36 @@ SOULSTEADS_ROUTER_FIRST_ENDPOINT=1 soulsteads-router "$state/config.yaml"
 
 If you exported the console settings above, **Model endpoints** shows whether
 the saved configuration matches the running Router. Check **Routes** separately
-to see whether a loaded endpoint is ready to serve. Point your client at `http://127.0.0.1:4011/v1`,
-select the alias you configured, and use `$state/client.key`. The key grants
-only that route and cannot sign into the operator console.
+to see whether a loaded endpoint is ready to serve. Once the config is active,
+**Connect a local client** shows its inference address. Point your client at
+that address and select the alias you configured. Use `client.key` from the
+same directory as `config.yaml` for the inference request. The setup key
+grants the saved aliases. Use [a separate credential per workload](KEYS.md#give-one-workload-access-to-one-model)
+for regular use.
+
+### Connect Agent Harness or Messaging
+
+For a text-only trial on the same host, set the approved provider address and
+load the key into the process environment. Use the actual port and state
+directory from setup.
+
+```bash
+export HARNESS_BASE_URL=http://127.0.0.1:4011/v1
+IFS= read -r HARNESS_API_KEY < "$state/client.key"
+export HARNESS_API_KEY
+```
+
+In an [Agent Harness profile](https://github.com/soulsteads/soulsteads-agent-harness/blob/v0.3.0/docs/START-HERE.md#run-a-read-only-task),
+use provider kind `openai-compat`, set `base_url_env = "HARNESS_BASE_URL"`,
+and set `api_key_env = "HARNESS_API_KEY"`. Set `model` to the Router alias
+and `stream = false`. Start with a profile that grants no tools.
+
+For [Messaging's native Harness setup](https://github.com/soulsteads/soulsteads-agent-messaging/blob/main/docs/PRIVATE-WORKSPACE.md#start-a-new-ordinary-chat-harness-profile-from-the-web),
+provide the same two variables in the Messaging host's launch environment.
+In the Workspace, choose **Soulsteads Agent Harness** and OpenAI-compatible
+Chat Completions. Enter the Router alias and choose the host key. Save,
+restart Messaging with that environment, and send a new ordinary chat message
+to verify the reply.
 
 To run in the background, stop the foreground process and follow the existing
 [Linux or macOS user service instructions](SETUP.md#5-optional-background-service).

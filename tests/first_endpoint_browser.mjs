@@ -173,6 +173,7 @@ try {
     await page.unroute(path);
     await page.reload();
     await panel.getByText(/restart required/i).waitFor();
+    assert.ok(await panel.getByRole("heading", { name: "Connect a local client" }).isHidden());
 
     let deletes = 0;
     await page.route(path, route => {
@@ -199,6 +200,8 @@ try {
     await page.getByText(endpoint.alias, { exact: true }).first().waitFor();
     await remove.waitFor();
     await panel.getByText(/match the running configuration/i).waitFor();
+    await panel.getByRole("heading", { name: "Connect a local client" }).waitFor();
+    assert.equal(await panel.locator("#first-endpoint-client-url").textContent(), fixture.client_base_url);
     assert.equal(await panel.getByText(/restart required/i).count(), 0);
     await chooseSection("Request telemetry");
     const search = page.getByRole("searchbox", { name: "Search recent events" });

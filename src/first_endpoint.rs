@@ -3,11 +3,11 @@ use crate::{config, dashboard_accounts::random_token};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::{CStr, CString},
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, TcpListener},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{
@@ -16,11 +16,18 @@ use std::{
         },
     },
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 const ROUTER_PORT: u16 = 4011;
 const CONFIG: &CStr = c"config.yaml";
 const KEY: &CStr = c"client.key";
+const SETUP_USAGE: &str = "Usage:
+  soulsteads-router setup init [DIR] [--port PORT]
+  soulsteads-router setup discover BASE_URL
+  soulsteads-router setup connect BASE_URL [--directory DIR] [--model MODEL]
+      [--alias ALIAS] [--context TOKENS] [--lanes COUNT] [--port PORT]
+  soulsteads-router setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -156,26 +163,12 @@ fn write_new(dir: &File, name: &CStr, bytes: &[u8]) -> io::Result<File> {
     Ok(file)
 }
 
-fn policy(dir: &Path, endpoint: Option<&FirstEndpoint>) -> io::Result<Vec<u8>> {
-    let key = dir.join("client.key");
-    let key = key
-        .to_str()
-        .ok_or_else(|| invalid("Router setup path must be UTF-8"))?;
-    let value = json!({
-        "bind": "127.0.0.1", "listener_mode": "loopback", "port": ROUTER_PORT,
-        "credentials": [{"name":"setup-client", "key_file":key, "aliases":[], "allowed_routes":[], "class":"interactive", "operator":false}],
-        "routes": [], "aliases": {}
-    });
-    if let Some(e) = endpoint {
-        return policy_many(dir, std::slice::from_ref(e));
-    }
-    // JSON is a subset of YAML; the normal config reader accepts these stable bytes.
-    let mut bytes = serde_json::to_vec_pretty(&value)?;
-    bytes.push(b'\n');
-    Ok(bytes)
+struct ManagedSetup {
+    port: u16,
+    endpoints: Vec<FirstEndpoint>,
 }
 
-fn policy_many(dir: &Path, endpoints: &[FirstEndpoint]) -> io::Result<Vec<u8>> {
+fn policy(dir: &Path, port: u16, endpoints: &[FirstEndpoint]) -> io::Result<Vec<u8>> {
     let key = dir.join("client.key");
     let key = key
         .to_str()
@@ -186,6 +179,11 @@ fn policy_many(dir: &Path, endpoints: &[FirstEndpoint]) -> io::Result<Vec<u8>> {
     let mut allowed_aliases = Vec::new();
     for e in endpoints {
         validate(e)?;
+        if points_to_loopback_port(&e.base_url, port) {
+            return Err(invalid(
+                "Choose an upstream separate from the Router listener",
+            ));
+        }
         if aliases.contains_key(&e.alias) {
             return Err(conflict());
         }
@@ -236,7 +234,7 @@ fn policy_many(dir: &Path, endpoints: &[FirstEndpoint]) -> io::Result<Vec<u8>> {
         credential["cloud_allowed"] = json!(true);
     }
     let value = json!({
-        "bind": "127.0.0.1", "listener_mode": "loopback", "port": ROUTER_PORT,
+        "bind": "127.0.0.1", "listener_mode": "loopback", "port": port,
         "credentials": [credential],
         "routes": routes, "aliases": aliases
     });
@@ -245,11 +243,13 @@ fn policy_many(dir: &Path, endpoints: &[FirstEndpoint]) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<Vec<FirstEndpoint>> {
-    if bytes == policy(dir, None)? {
-        return Ok(Vec::new());
-    }
+fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| conflict())?;
+    let port = value["port"]
+        .as_u64()
+        .and_then(|number| u16::try_from(number).ok())
+        .filter(|&port| allowed_port(port))
+        .ok_or_else(conflict)?;
     let routes = value
         .get("routes")
         .and_then(|v| v.as_array())
@@ -309,10 +309,10 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<Vec<FirstEndpoint>> {
     }
     // Accept only configs this setup flow generated (including the legacy
     // single local-server route), never arbitrary operator config.
-    if bytes == policy_many(dir, &endpoints)? {
-        return Ok(endpoints);
+    if bytes == policy(dir, port, &endpoints)? {
+        return Ok(ManagedSetup { port, endpoints });
     }
-    if endpoints.len() == 1 {
+    if endpoints.len() == 1 && port == ROUTER_PORT {
         let e = &endpoints[0];
         let key = dir.join("client.key");
         let key = key
@@ -327,7 +327,7 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<Vec<FirstEndpoint>> {
         let mut legacy_bytes = serde_json::to_vec_pretty(&legacy)?;
         legacy_bytes.push(b'\n');
         if bytes == legacy_bytes {
-            return Ok(endpoints);
+            return Ok(ManagedSetup { port, endpoints });
         }
     }
     Err(conflict())
@@ -386,18 +386,98 @@ pub(super) async fn bounded_json(
     Ok(serde_json::from_slice(&body).ok())
 }
 
-pub(super) fn validate_url(base_url: &str) -> io::Result<()> {
-    validate(&FirstEndpoint {
-        alias: "probe".into(),
-        provider: "local".into(),
-        base_url: base_url.into(),
-        model: "probe".into(),
-        context_limit: 4096,
-        lanes: 1,
-        api_key: None,
-        allow_billed_chat_check: false,
-        local_chat_verified: false,
-    })
+pub(super) fn discovery_client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(timeout)
+        .build()
+}
+
+pub(super) async fn local_endpoint_ready(client: &reqwest::Client, base_url: &str) -> bool {
+    let origin = base_url.trim_end_matches("/v1");
+    matches!(client.get(format!("{origin}/health")).send().await,
+        Ok(response) if response.status().is_success())
+}
+
+pub(super) async fn endpoint_models(
+    client: &reqwest::Client,
+    base_url: &str,
+    openai: bool,
+    api_key: Option<&str>,
+) -> Option<Vec<serde_json::Value>> {
+    let mut request = client.get(format!("{base_url}/models"));
+    if let Some(key) = api_key {
+        request = request.bearer_auth(key);
+    }
+    let value = bounded_setup_json(request, 2 * 1024 * 1024).await?;
+    value.get("data")?.as_array()?;
+    Some(models_from_json(&value, openai))
+}
+
+async fn bounded_setup_json(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+) -> Option<serde_json::Value> {
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    bounded_json(response, limit).await.ok().flatten()
+}
+
+pub(super) async fn check_endpoint_chat(
+    client: &reqwest::Client,
+    base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+) -> bool {
+    let body = text_check_payload(model, api_key.is_some());
+    let mut request = client
+        .post(format!("{base_url}/chat/completions"))
+        .timeout(TEXT_CHECK_TIMEOUT);
+    let kind = if let Some(key) = api_key {
+        request = request.bearer_auth(key);
+        config::RouteKind::Cloud
+    } else {
+        config::RouteKind::Local
+    };
+    bounded_setup_json(request.json(&body), TEXT_CHECK_BYTES)
+        .await
+        .is_some_and(|reply| valid_text_check(&reply, model, kind))
+}
+
+pub(super) fn normalize_local_url(base_url: &str) -> io::Result<String> {
+    let bad_url = || {
+        invalid(
+            "Use a numeric loopback or Tailnet HTTP URL with an explicit port, optionally ending in /v1",
+        )
+    };
+    let url = reqwest::Url::parse(base_url).map_err(|_| bad_url())?;
+    let ip: Ipv4Addr = url
+        .host_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(bad_url)?;
+    let port = url.port_or_known_default().ok_or_else(bad_url)?;
+    let octets = ip.octets();
+    let tailnet = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    if (!tailnet && ip != Ipv4Addr::LOCALHOST)
+        || port == 0
+        || (ip == Ipv4Addr::LOCALHOST && matches!(port, ROUTER_PORT | 4012))
+    {
+        return Err(bad_url());
+    }
+    let origin = format!("http://{ip}:{port}");
+    let suffix = base_url.strip_prefix(&origin).ok_or_else(bad_url)?;
+    if !matches!(suffix, "" | "/" | "/v1" | "/v1/") {
+        return Err(bad_url());
+    }
+    Ok(format!("{origin}/v1"))
+}
+
+pub(super) fn points_to_loopback_port(base_url: &str, port: u16) -> bool {
+    base_url == format!("http://127.0.0.1:{port}/v1")
 }
 
 fn non_chat_id(id: &str, openai: bool) -> bool {
@@ -611,25 +691,8 @@ fn validate(e: &FirstEndpoint) -> io::Result<()> {
         }
         return Ok(());
     }
-    let bad_url = || {
-        invalid(
-            "Use a numeric loopback or Tailnet HTTP URL with an explicit port and /v1; do not point it at Router",
-        )
-    };
-    let url = reqwest::Url::parse(&e.base_url).map_err(|_| bad_url())?;
-    let ip: Ipv4Addr = url
-        .host_str()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(bad_url)?;
-    let port = url.port_or_known_default().ok_or_else(bad_url)?;
-    let octets = ip.octets();
-    let tailnet = octets[0] == 100 && (64..=127).contains(&octets[1]);
-    if (!tailnet && ip != Ipv4Addr::LOCALHOST)
-        || port == 0
-        || (ip == Ipv4Addr::LOCALHOST && matches!(port, ROUTER_PORT | 4012))
-        || e.base_url != format!("http://{ip}:{port}/v1")
-    {
-        return Err(bad_url());
+    if e.base_url != normalize_local_url(&e.base_url)? {
+        return Err(invalid("Use the canonical upstream URL ending in /v1"));
     }
     Ok(())
 }
@@ -655,7 +718,7 @@ pub(super) fn available(config: &Path) -> io::Result<bool> {
 #[cfg(test)]
 fn list(config: &Path) -> io::Result<Vec<FirstEndpoint>> {
     let (path, dir) = config_directory(config)?;
-    parse_managed(&path, &snapshot(&dir, CONFIG, 65536)?.0)
+    Ok(parse_managed(&path, &snapshot(&dir, CONFIG, 65536)?.0)?.endpoints)
 }
 
 pub(super) fn setup_status(
@@ -664,11 +727,12 @@ pub(super) fn setup_status(
 ) -> io::Result<(Vec<FirstEndpoint>, bool)> {
     let (path, dir) = config_directory(config)?;
     let bytes = snapshot(&dir, CONFIG, 65536)?.0;
-    let endpoints = parse_managed(&path, &bytes)?;
+    let managed = parse_managed(&path, &bytes)?;
     let saved: config::Config = serde_json::from_slice(&bytes)?;
     // Startup can synthesize an `auto` alias. The managed routes and the
     // credential's exact alias grants distinguish additions and removals.
-    let pending = saved.routes != loaded.config.routes
+    let pending = managed.port != loaded.config.port
+        || saved.routes != loaded.config.routes
         || saved.credentials != loaded.config.credentials
         || saved
             .aliases
@@ -690,7 +754,7 @@ pub(super) fn setup_status(
                 route.key.as_deref(),
             )
         });
-    Ok((endpoints, pending))
+    Ok((managed.endpoints, pending))
 }
 
 fn managed_key_matches(dir: &File, file: Option<&str>, loaded: Option<&[u8]>) -> bool {
@@ -801,10 +865,10 @@ fn write_managed(
         });
     }
     let (before, original) = snapshot(&dir, CONFIG, 65536)?;
-    let mut endpoints = parse_managed(&path, &before)?;
+    let mut managed = parse_managed(&path, &before)?;
     let (_, key) = snapshot(&dir, KEY, 256)?;
-    let delete_key_after_publish = change(&dir, &mut endpoints)?;
-    let bytes = policy_many(&path, &endpoints)?;
+    let delete_key_after_publish = change(&dir, &mut managed.endpoints)?;
+    let bytes = policy(&path, managed.port, &managed.endpoints)?;
     let parsed = serde_yaml::from_slice(&bytes).map_err(io::Error::other)?;
     config::load_parsed(parsed).map_err(io::Error::other)?;
     let name =
@@ -848,6 +912,10 @@ fn write_managed(
 }
 
 pub(super) fn init(path: &Path) -> io::Result<()> {
+    initialize(path, ROUTER_PORT, &[]).map(|_| ())
+}
+
+fn initialize(path: &Path, port: u16, endpoints: &[FirstEndpoint]) -> io::Result<PathBuf> {
     let (root, parent) = trusted_directory(parent(path))?;
     let name = path
         .file_name()
@@ -855,12 +923,22 @@ pub(super) fn init(path: &Path) -> io::Result<()> {
     let dir_path = root.join(name);
     // The documented startup/service command uses the absolute config path.
     crate::auth_control::validate_control_paths(&dir_path.join("config.yaml"), None)?;
-    let bytes = policy(&dir_path, None)?;
+    let bytes = policy(&dir_path, port, endpoints)?;
     let key = format!("{}\n", random_token()?);
     let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
     // SAFETY: name is one NUL-terminated leaf beneath the live parent FD.
     if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "{} already exists; start the existing config or choose a new setup directory",
+                    dir_path.display()
+                ),
+            ));
+        }
+        return Err(error);
     }
     let dir = open_child(&parent, &name, libc::O_DIRECTORY | libc::O_RDONLY)?;
     let created = dir.metadata()?;
@@ -875,16 +953,19 @@ pub(super) fn init(path: &Path) -> io::Result<()> {
     parent.sync_all()?;
     println!("Router config: {}", dir_path.join("config.yaml").display());
     println!("Client key file: {}", dir_path.join("client.key").display());
-    Ok(())
+    Ok(dir_path)
 }
 
-fn init_default() -> io::Result<()> {
+fn default_setup_directory() -> io::Result<PathBuf> {
     if uid() == 0 {
         return Err(invalid(
             "Use an explicit directory for system configuration",
         ));
     }
-    let dir = crate::layout::current_user_config_dir().map_err(io::Error::other)?;
+    crate::layout::current_user_config_dir().map_err(io::Error::other)
+}
+
+fn create_default_parent(dir: &Path) -> io::Result<()> {
     let suite = dir
         .parent()
         .ok_or_else(|| invalid("Invalid Router directory"))?;
@@ -897,25 +978,192 @@ fn init_default() -> io::Result<()> {
             return Err(error);
         }
     }
-    let (_, shared) = private_directory(suite)?;
+    let (_, shared) = trusted_directory(suite)?;
+    let metadata = shared.metadata()?;
+    if metadata.uid() != uid() || metadata.mode() & 0o022 != 0 {
+        return Err(invalid(
+            "The shared .soulsteads directory must be owned by you and writable only by you",
+        ));
+    }
     parent.sync_all()?;
-    shared.sync_all()?;
-    init(&dir)
+    shared.sync_all()
 }
 
-pub(super) fn run(args: &[String]) -> io::Result<()> {
+fn allowed_port(port: u16) -> bool {
+    port >= 1024 && port != 4001
+}
+
+fn parse_port(text: &str) -> io::Result<u16> {
+    text.parse()
+        .ok()
+        .filter(|&port| allowed_port(port))
+        .ok_or_else(|| invalid("Use a listener port from 1024 to 65535 other than 4001"))
+}
+
+fn init_setup(
+    directory: Option<&Path>,
+    port: u16,
+    endpoints: &[FirstEndpoint],
+) -> io::Result<PathBuf> {
+    if let Some(path) = directory {
+        return initialize(path, port, endpoints);
+    }
+    let path = default_setup_directory()?;
+    create_default_parent(&path)?;
+    initialize(&path, port, endpoints)
+}
+
+async fn discover_local(
+    client: &reqwest::Client,
+    base_url: &str,
+) -> io::Result<Vec<serde_json::Value>> {
+    if !local_endpoint_ready(client, base_url).await {
+        return Err(invalid(
+            "The model server did not pass GET /health. Check the address and server status.",
+        ));
+    }
+    endpoint_models(client, base_url, false, None)
+        .await
+        .ok_or_else(|| invalid("The model server did not return a usable GET /v1/models catalog."))
+}
+
+async fn connect_local(base_url: &str, args: &[String]) -> io::Result<()> {
+    let mut options = HashMap::new();
+    for pair in args.chunks(2) {
+        let [flag, value] = pair else {
+            return Err(invalid(SETUP_USAGE));
+        };
+        let flag = flag.as_str();
+        if !matches!(
+            flag,
+            "--directory" | "--model" | "--alias" | "--context" | "--lanes" | "--port"
+        ) || value.is_empty()
+            || value.starts_with("--")
+            || options.insert(flag, value.as_str()).is_some()
+        {
+            return Err(invalid(SETUP_USAGE));
+        }
+    }
+    let directory = options.get("--directory").copied().map(Path::new);
+    let path = directory.map_or_else(default_setup_directory, |path| Ok(path.to_owned()))?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} already exists; start the existing config or choose --directory for a new setup",
+                    path.display()
+                ),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let port = options
+        .get("--port")
+        .map_or(Ok(ROUTER_PORT), |value| parse_port(value))?;
+    let base_url = normalize_local_url(base_url)?;
+    if points_to_loopback_port(&base_url, port) {
+        return Err(invalid(
+            "Choose an upstream separate from the Router listener, or set --port",
+        ));
+    }
+    // This is a preflight only. The foreground or service process owns the listener.
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Cannot use Router port {port}: {error}. Choose --port."),
+        )
+    })?;
+    let client = discovery_client(Duration::from_secs(5)).map_err(io::Error::other)?;
+    let models = discover_local(&client, &base_url).await?;
+    let selected = match options.get("--model") {
+        Some(id) => models.iter().find(|model| model["id"].as_str() == Some(id))
+            .ok_or_else(|| invalid("This model is not a selectable chat candidate. Run setup discover to see the catalog."))?,
+        None => match models.as_slice() {
+            [only] => only,
+            [] => return Err(invalid("The model catalog has no selectable chat candidates.")),
+            _ => return Err(invalid("Multiple chat candidates are available. Run setup discover and pass --model.")),
+        },
+    };
+    let model = selected["id"]
+        .as_str()
+        .ok_or_else(|| invalid("Model catalog entry has no ID"))?;
+    let context_limit = if let Some(context) = options.get("--context") {
+        context
+            .parse()
+            .map_err(|_| invalid("Use --context with a context limit in tokens"))?
+    } else {
+        selected["context_limit"].as_u64().and_then(|limit| u32::try_from(limit).ok())
+            .ok_or_else(|| invalid("The server did not advertise a context limit. Pass a tested limit with --context."))?
+    };
+    let lanes = options.get("--lanes").map_or(Ok(1), |value| {
+        value
+            .parse()
+            .map_err(|_| invalid("Use --lanes with a count from 1 to 64"))
+    })?;
+    let endpoint = FirstEndpoint {
+        alias: options
+            .get("--alias")
+            .copied()
+            .unwrap_or("local-chat")
+            .into(),
+        provider: default_provider(),
+        base_url,
+        model: model.into(),
+        context_limit,
+        lanes,
+        api_key: None,
+        allow_billed_chat_check: false,
+        local_chat_verified: true,
+    };
+    validate_for_save(&endpoint)?;
+    if !check_endpoint_chat(&client, &endpoint.base_url, model, None).await {
+        return Err(invalid(
+            "The model did not return a valid text reply in the bounded check. Review the model and retry.",
+        ));
+    }
+    let path = init_setup(directory, port, std::slice::from_ref(&endpoint))?;
+    let config = path.join("config.yaml");
+    let config = config.to_string_lossy().replace('\'', "'\"'\"'");
+    println!("Verified text chat: {}", endpoint.model);
+    println!("Context limit: {context_limit} tokens");
+    println!("Client model alias: {}", endpoint.alias);
+    println!("Client base URL: http://127.0.0.1:{port}/v1");
+    println!("Start Router: soulsteads-router '{config}'");
+    Ok(())
+}
+
+pub(super) async fn run(args: &[String]) -> io::Result<()> {
     match args {
         [flag] if flag == "--help" || flag == "-h" => {
+            println!("{SETUP_USAGE}");
             println!(
-                "Usage: soulsteads-router setup init [DIR] | setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT"
-            );
-            println!(
-                "Initialize an empty private Router config, then connect a running model server when ready."
+                "Discover chat candidates or verify one and create a private local Router config."
             );
             Ok(())
         }
-        [command] if command == "init" => init_default(),
-        [command, dir] if command == "init" => init(Path::new(dir)),
+        [command] if command == "init" => init_setup(None, ROUTER_PORT, &[]).map(|_| ()),
+        [command, dir] if command == "init" && !dir.starts_with("--") => init(Path::new(dir)),
+        [command, flag, port] if command == "init" && flag == "--port" => {
+            init_setup(None, parse_port(port)?, &[]).map(|_| ())
+        }
+        [command, dir, flag, port] if command == "init" && flag == "--port" => {
+            init_setup(Some(Path::new(dir)), parse_port(port)?, &[]).map(|_| ())
+        }
+        [command, base_url] if command == "discover" => {
+            let base_url = normalize_local_url(base_url)?;
+            let client = discovery_client(Duration::from_secs(5)).map_err(io::Error::other)?;
+            let models = discover_local(&client, &base_url).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"base_url": base_url, "models": models}))?
+            );
+            Ok(())
+        }
+        [command, base_url, options @ ..] if command == "connect" => {
+            connect_local(base_url, options).await
+        }
         [command, dir, alias, base_url, model, context_limit] if command == "add-endpoint" => {
             save_with_local_proof(
                 &Path::new(dir).join("config.yaml"),
@@ -937,9 +1185,7 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
             println!("Endpoint saved in config.yaml. Start or restart Router to activate it.");
             Ok(())
         }
-        _ => Err(invalid(
-            "Usage: soulsteads-router setup init [DIR] | setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT",
-        )),
+        _ => Err(invalid(SETUP_USAGE)),
     }
 }
 
@@ -1143,11 +1389,11 @@ mod openai_endpoint_tests {
         assert_eq!(allowed.len(), 2);
     }
 
-    #[test]
-    fn offline_cli_preserves_legacy_routes_while_managing_a_mixed_config() {
+    #[tokio::test]
+    async fn offline_cli_preserves_legacy_routes_while_managing_a_mixed_config() {
         let (_root, state) = managed_state();
         let config = state.join("config.yaml");
-        let add_offline = |alias: &str| {
+        let add_offline = async |alias: &str| {
             run(&[
                 "add-endpoint".into(),
                 state.display().to_string(),
@@ -1156,19 +1402,20 @@ mod openai_endpoint_tests {
                 "fixture-model".into(),
                 "8192".into(),
             ])
+            .await
             .unwrap();
         };
         let adapter_markers = || {
             serde_json::from_slice::<serde_json::Value>(&fs::read(&config).unwrap()).unwrap()["routes"]
                 .as_array().unwrap().iter().map(|r| r["adapter_version"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
         };
-        add_offline("old-local");
+        add_offline("old-local").await;
         // Simulate the exact previous-version CLI format, not a hand-edited file.
         let legacy = fs::read_to_string(&config)
             .unwrap()
             .replace(VERIFIED_LOCAL_TEXT_ADAPTER, "setup-local-text");
         fs::write(&config, legacy).unwrap();
-        add_offline("new-local");
+        add_offline("new-local").await;
         assert_eq!(adapter_markers(), ["setup-local-text", "setup-local-text"]);
         save(&config, &local("browser-local")).unwrap();
         assert_eq!(

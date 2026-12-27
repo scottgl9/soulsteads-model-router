@@ -2,6 +2,10 @@
 use super::{
     AppState, config, dashboard,
     dashboard_accounts::{Accounts, LoginError, digest, random_token},
+    first_endpoint::{
+        check_endpoint_chat, discovery_client, endpoint_models, local_endpoint_ready,
+        normalize_local_url, points_to_loopback_port,
+    },
     status,
 };
 use axum::{
@@ -446,6 +450,20 @@ fn setup_session(console: &Console, headers: &HeaderMap) -> Option<[u8; 32]> {
         .flatten()
 }
 
+fn local_setup_url(console: &Console, base_url: &str) -> Option<String> {
+    let base_url = normalize_local_url(base_url).ok()?;
+    (!points_to_loopback_port(&base_url, console.app.current().policy.config.port)
+        && base_url != format!("{}/v1", console.origin))
+    .then_some(base_url)
+}
+
+fn invalid_local_url() -> Response {
+    problem(
+        StatusCode::BAD_REQUEST,
+        "Use a numeric loopback or Tailnet HTTP model server URL with an explicit port, optionally ending in /v1. Choose a server separate from Router.",
+    )
+}
+
 async fn first_endpoint_status(State(console): State<Shared>, headers: HeaderMap) -> Response {
     if !console.first_endpoint {
         return problem(StatusCode::NOT_FOUND, "Endpoint setup is disabled.");
@@ -455,13 +473,14 @@ async fn first_endpoint_status(State(console): State<Shared>, headers: HeaderMap
     }
     let path = console.app.path.clone();
     let runtime = console.app.current();
+    let client_base_url = format!("http://127.0.0.1:{}/v1", runtime.policy.config.port);
     match tokio::task::spawn_blocking(move || {
         crate::first_endpoint::setup_status(&path, &runtime.policy)
     })
     .await
     {
         Ok(Ok((endpoints, pending_restart))) => Json(
-            json!({"can_save": true, "endpoints": endpoints, "pending_restart": pending_restart}),
+            json!({"can_save": true, "endpoints": endpoints, "pending_restart": pending_restart, "client_base_url": client_base_url}),
         )
         .into_response(),
         _ => Json(json!({"can_save": false, "endpoints": []})).into_response(),
@@ -471,7 +490,7 @@ async fn first_endpoint_status(State(console): State<Shared>, headers: HeaderMap
 async fn save_first_endpoint(
     State(console): State<Shared>,
     headers: HeaderMap,
-    Json(endpoint): Json<crate::first_endpoint::FirstEndpoint>,
+    Json(mut endpoint): Json<crate::first_endpoint::FirstEndpoint>,
 ) -> Response {
     if !console.first_endpoint {
         return problem(StatusCode::NOT_FOUND, "Endpoint setup is disabled.");
@@ -479,6 +498,12 @@ async fn save_first_endpoint(
     let Some(session) = setup_session(&console, &headers) else {
         return problem(StatusCode::UNAUTHORIZED, "Sign in to set up an endpoint.");
     };
+    if endpoint.provider == "local" {
+        let Some(base_url) = local_setup_url(&console, &endpoint.base_url) else {
+            return invalid_local_url();
+        };
+        endpoint.base_url = base_url;
+    }
     if crate::first_endpoint::validate_for_save(&endpoint).is_err() {
         return invalid_endpoint_fields();
     }
@@ -575,73 +600,6 @@ fn endpoint_checks_busy() -> Response {
     )
 }
 
-fn discovery_client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .timeout(timeout)
-        .build()
-}
-
-async fn local_endpoint_ready(client: &reqwest::Client, base_url: &str) -> bool {
-    let origin = base_url.trim_end_matches("/v1");
-    matches!(client.get(format!("{origin}/health")).send().await,
-        Ok(response) if response.status().is_success())
-}
-
-async fn endpoint_models(
-    client: &reqwest::Client,
-    base_url: &str,
-    openai: bool,
-    api_key: Option<&str>,
-) -> Option<Vec<serde_json::Value>> {
-    let mut request = client.get(format!("{base_url}/models"));
-    if let Some(key) = api_key {
-        request = request.bearer_auth(key);
-    }
-    let value = bounded_setup_json(request, 2 * 1024 * 1024).await?;
-    value.get("data")?.as_array()?;
-    Some(crate::first_endpoint::models_from_json(&value, openai))
-}
-
-async fn bounded_setup_json(
-    request: reqwest::RequestBuilder,
-    limit: usize,
-) -> Option<serde_json::Value> {
-    let response = request.send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    crate::first_endpoint::bounded_json(response, limit)
-        .await
-        .ok()
-        .flatten()
-}
-
-async fn check_endpoint_chat(
-    client: &reqwest::Client,
-    base_url: &str,
-    model: &str,
-    api_key: Option<&str>,
-) -> bool {
-    use crate::{config::RouteKind, first_endpoint as setup};
-
-    let body = setup::text_check_payload(model, api_key.is_some());
-    let mut request = client
-        .post(format!("{base_url}/chat/completions"))
-        .timeout(setup::TEXT_CHECK_TIMEOUT);
-    let kind = if let Some(key) = api_key {
-        request = request.bearer_auth(key);
-        RouteKind::Cloud
-    } else {
-        RouteKind::Local
-    };
-    bounded_setup_json(request.json(&body), setup::TEXT_CHECK_BYTES)
-        .await
-        .is_some_and(|reply| setup::valid_text_check(&reply, model, kind))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoverEndpoint {
@@ -659,7 +617,7 @@ struct DiscoverEndpoint {
 async fn discover_endpoint(
     State(console): State<Shared>,
     headers: HeaderMap,
-    Json(input): Json<DiscoverEndpoint>,
+    Json(mut input): Json<DiscoverEndpoint>,
 ) -> Response {
     if !console.first_endpoint {
         return problem(StatusCode::NOT_FOUND, "Endpoint setup is disabled.");
@@ -680,11 +638,11 @@ async fn discover_endpoint(
                 "Enter an OpenAI API key to check live models.",
             );
         }
-    } else if crate::first_endpoint::validate_url(&input.base_url).is_err() {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "Use a numeric loopback or Tailnet HTTP URL with an explicit port ending in /v1.",
-        );
+    } else {
+        let Some(base_url) = local_setup_url(&console, &input.base_url) else {
+            return invalid_local_url();
+        };
+        input.base_url = base_url;
     }
     let Ok(_check) = console.endpoint_checks.try_acquire() else {
         return endpoint_checks_busy();

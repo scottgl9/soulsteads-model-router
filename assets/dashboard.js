@@ -1928,6 +1928,7 @@
     const panel = byId("first-endpoint"), form = byId("first-endpoint-form");
     const fields = byId("first-endpoint-fields"), modelFields = byId("first-endpoint-model-fields");
     const message = byId("first-endpoint-status"), activation = byId("first-endpoint-activation");
+    const client = byId("first-endpoint-client"), clientUrl = byId("first-endpoint-client-url");
     const discoveryMessage = byId("first-endpoint-discovery-status");
     const list = byId("first-endpoint-list"), refresh = byId("first-endpoint-refresh");
     const discover = byId("first-endpoint-discover"), probe = byId("first-endpoint-probe");
@@ -2028,6 +2029,9 @@
       if (typeof result.can_save !== "boolean" || !Array.isArray(result.endpoints)) throw new Error("Invalid endpoint list");
       snapshot = result;
       form.hidden = !result.can_save;
+      client.hidden = !result.can_save || result.pending_restart !== false || !result.endpoints.length
+        || typeof result.client_base_url !== "string";
+      clientUrl.textContent = client.hidden ? "" : result.client_base_url;
       activation.dataset.state = !result.can_save ? "readonly" : result.pending_restart === true ? "pending" : result.pending_restart === false ? "saved" : "unknown";
       activation.textContent = !result.can_save
         ? "This config is no longer managed by endpoint setup. Review config.yaml; this form will not overwrite it."
@@ -2071,6 +2075,7 @@
         }
       } catch {
         snapshot = null;
+        client.hidden = true;
         activation.textContent = "Saved configuration unavailable.";
         activation.dataset.state = "unknown";
         message.textContent = "Could not check saved endpoints. Select Refresh endpoints to try again.";
@@ -2176,6 +2181,7 @@
         }
       } catch {
         snapshot = null;
+        client.hidden = true;
         activation.textContent = "Saved configuration unavailable.";
         activation.dataset.state = "unknown";
         message.textContent = refusal || (confirmed
