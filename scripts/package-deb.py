@@ -73,6 +73,17 @@ def main():
     parser.add_argument('bundle', type=Path, help='staged release bundle directory')
     parser.add_argument('output', type=Path, help='directory for the .deb')
     args = parser.parse_args()
+    maintainer_email = os.environ.get('SOULSTEADS_DEB_MAINTAINER_EMAIL', '')
+    local, _, domain = maintainer_email.partition('@')
+    labels = domain.split('.')
+    if (
+        len(maintainer_email) > 254
+        or len(local) > 64
+        or not re.fullmatch(r'[A-Za-z0-9_%+\-]+(?:\.[A-Za-z0-9_%+\-]+)*', local)
+        or len(labels) < 2
+        or not all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', label) for label in labels)
+    ):
+        parser.error('SOULSTEADS_DEB_MAINTAINER_EMAIL must be a public package contact email')
     bundle = args.bundle
     binary = regular(bundle / BINARY)
     architecture, depends = elf_dependencies(binary)
@@ -105,7 +116,7 @@ def main():
         shutil.copytree(notices, docs / notices.name, copy_function=shutil.copyfile)
         (control / 'control').write_text(
             f'Package: {PACKAGE}\nVersion: {version}\nArchitecture: {architecture}\n'
-            f'Section: utils\nPriority: optional\nMaintainer: Soulsteads <soulsteads@gmail.com>\n'
+            f'Section: utils\nPriority: optional\nMaintainer: Soulsteads <{maintainer_email}>\n'
             f'Depends: {depends}\nHomepage: https://github.com/soulsteads/{PACKAGE}\n'
             f'Description: {DESCRIPTION}\n',
         )

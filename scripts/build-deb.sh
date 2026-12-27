@@ -4,6 +4,7 @@ if (( $# > 1 )); then
   echo "Usage: $0 [OUTPUT_DIRECTORY]" >&2
   exit 2
 fi
+: "${SOULSTEADS_DEB_MAINTAINER_EMAIL:?Set the public package contact email before building}"
 command -v dpkg-deb >/dev/null || { echo 'dpkg-deb is required' >&2; exit 1; }
 output=${1:-dist/debian}
 source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)

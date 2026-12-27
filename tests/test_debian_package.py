@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = 'soulsteads-model-router'
 BINARY = 'soulsteads-router'
 EXTRA = ['LiteLLM-LICENSE.txt']
+MAINTAINER_EMAIL = 'package-fixture' + chr(64) + 'example.invalid'
 
 
 @unittest.skipUnless(
@@ -33,8 +34,11 @@ class DebianPackageTests(unittest.TestCase):
         self.notices.mkdir()
         (self.notices / 'INDEX.tsv').write_text('fixture notice index\n')
 
-    def pack_command(self, script, output):
-        return ['python3', '-B', str(script), str(self.bundle), str(output)]
+    def pack_command(self, script, output, email=MAINTAINER_EMAIL):
+        return [
+            'env', f'SOULSTEADS_DEB_MAINTAINER_EMAIL={email}',
+            'python3', '-B', str(script), str(self.bundle), str(output),
+        ]
 
     def build_package(self, command):
         result = subprocess.run(command, cwd=self.root, check=True, text=True, capture_output=True)
@@ -51,6 +55,10 @@ class DebianPackageTests(unittest.TestCase):
         version = subprocess.check_output(['dpkg-deb', '-f', package, 'Version'], text=True).strip()
         self.assertEqual(package.name, f'{PACKAGE}_{version}_{self.architecture}.deb')
         self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', package, 'Architecture'], text=True).strip(), self.architecture)
+        self.assertEqual(
+            subprocess.check_output(['dpkg-deb', '-f', package, 'Maintainer'], text=True).strip(),
+            f'Soulsteads <{MAINTAINER_EMAIL}>',
+        )
         self.assertIn('libc6 (>= ', subprocess.check_output(['dpkg-deb', '-f', package, 'Depends'], text=True))
         extracted = root / 'extracted'
         subprocess.run(['dpkg-deb', '-x', package, extracted], check=True)
@@ -69,6 +77,24 @@ class DebianPackageTests(unittest.TestCase):
         blocked = subprocess.run(self.pack_command(script, root / 'bad-output'), cwd=root, capture_output=True)
         self.assertNotEqual(blocked.returncode, 0)
         self.assertFalse(list((root / 'bad-output').glob('*.deb')))
+
+    def test_invalid_maintainer_refuses_before_creating_package_output(self):
+        script = ROOT / 'scripts/package-deb.py'
+        for index, email in enumerate((
+            '', 'not-an-address', f'{MAINTAINER_EMAIL}\nSection: injected',
+            'ci@-example.invalid', 'ci@example-.invalid', 'ci..test@example.invalid',
+            '.ci@example.invalid', 'ci.@example.invalid', 'ci@example..invalid',
+            f'{"a" * 65}@example.invalid', f'ci@{"a" * 64}.invalid',
+        )):
+            with self.subTest(case=repr(email)):
+                output = self.root / f'refused-{index}'
+                result = subprocess.run(
+                    self.pack_command(script, output, email), cwd=self.root,
+                    text=True, capture_output=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('SOULSTEADS_DEB_MAINTAINER_EMAIL', result.stderr)
+                self.assertFalse(output.exists())
 
     def test_prerelease_packages_sort_before_the_final_release(self):
         # Run the real script with fixture manifests without editing the checkout.

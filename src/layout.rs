@@ -38,11 +38,11 @@ mod tests {
     #[test]
     fn product_scope_and_separate_system_state() {
         assert_eq!(
-            user_config_dir(Path::new("/home/router-user")).unwrap(),
-            PathBuf::from("/home/router-user/.soulsteads/router")
+            user_config_dir(Path::new("/var/lib/router-fixture")).unwrap(),
+            PathBuf::from("/var/lib/router-fixture/.soulsteads/router")
         );
         assert!(user_config_dir(Path::new("relative")).is_err());
-        assert!(user_config_dir(Path::new("/home/../other")).is_err());
+        assert!(user_config_dir(Path::new("/var/lib/router-fixture/../other")).is_err());
         assert!(SYSTEM_CONFIG.starts_with("/etc/soulsteads/"));
         assert!(SYSTEM_CONTROL_SOCKET.starts_with("/run/"));
     }

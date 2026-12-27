@@ -106,8 +106,23 @@ jobs:
           cache-workspace-crates: 'false'
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       - name: Build, package and verify installed tarball and Debian binary
+        env:
+          ROUTER_RELEASE_MAINTAINER_EMAIL: ${{ runner.os == 'Linux' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && secrets.SOULSTEADS_DEB_MAINTAINER_EMAIL || '' }}
         run: |
           set -euo pipefail
+          if [[ "$PLATFORM" == linux-* ]]; then
+            case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+              pull_request:refs/pull/*)
+                maintainer_email=router-ci@example.invalid
+                ;;
+              push:refs/heads/main|workflow_dispatch:refs/heads/main)
+                maintainer_email=${ROUTER_RELEASE_MAINTAINER_EMAIL:?Set the SOULSTEADS_DEB_MAINTAINER_EMAIL Actions secret}
+                ;;
+              *) printf '%s\n' 'Unsupported Debian build event or ref.' >&2; exit 1 ;;
+            esac
+          fi
+          # Only the Debian packager needs the value in its environment.
+          unset ROUTER_RELEASE_MAINTAINER_EMAIL
           export SOURCE_DATE_EPOCH
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
@@ -132,7 +147,9 @@ jobs:
           "$binary" setup --help | grep -F 'setup init [DIR]'
           python3 -B tests/first_endpoint_setup.py "$binary"
           if [[ "$PLATFORM" == linux-* ]]; then
-            deb=$(python3 -B scripts/package-deb.py "$scratch/$bundle" dist)
+            deb=$(SOULSTEADS_DEB_MAINTAINER_EMAIL="$maintainer_email" \
+              python3 -B scripts/package-deb.py "$scratch/$bundle" dist)
+            [[ "$(dpkg-deb -f "$deb" Maintainer)" == "Soulsteads <$maintainer_email>" ]]
             [[ "$(dpkg-deb -f "$deb" Architecture)" == "$DEBIAN_ARCH" ]]
             [[ "$(dpkg-deb -f "$deb" Version)" == "$version-1" ]]
             mkdir "$scratch/deb"
@@ -151,7 +168,7 @@ jobs:
       - name: Retain exact native release inputs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: router-release-${{ matrix.platform }}-${{ github.sha }}
+          name: ${{ github.event_name == 'pull_request' && 'router-pr' || 'router-release' }}-${{ matrix.platform }}-${{ github.sha }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
