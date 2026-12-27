@@ -35,8 +35,8 @@ The stable installer and package catalog remain pinned to v0.4.0.
   physical permit is free. If unavailable, immediately consider other
   eligible routes. Explicit aliases, model policies, strict pins and grants
   keep their existing behavior. Separate capacity exhaustion from the absence
-  of a compatible serving route; refused requests do not create or refresh
-  an affinity lease.
+  of a compatible serving route; requests refused at admission do not create
+  or refresh an affinity lease.
 - Queue briefly when capacity is unavailable, with fairness jitter, bounded
   deadlines, and strict expiry. Improve readiness and capability checks,
   loop detection, streaming tool-call handling, and fallback-storm protection.
