@@ -58,6 +58,12 @@ def check_launch_agent(binary: Path, root: Path) -> None:
     if any(root.iterdir()):
         raise SystemExit("user --dry-run unexpectedly wrote to the fixture")
 
+    dashboard = invoke(binary, env, "--user", "--dashboard", "--dry-run")
+    preview_plist = plistlib.loads(dashboard.stdout.split("\n\n", 1)[1].encode())
+    console = preview_plist["EnvironmentVariables"]
+    assert console["SOULSTEADS_ROUTER_DASHBOARD_PORT"] == "4012"
+    assert console["SOULSTEADS_ROUTER_DASHBOARD_STATE_DIR"] == str(home / ".soulsteads/router/dashboard")
+    assert not unit.exists()
     plist = plistlib.loads(check_install(binary, env, unit, root / "victim"))
     if plist["Label"] != label or plist["RunAtLoad"] is not True:
         raise SystemExit("unexpected LaunchAgent label or login behavior")
@@ -112,6 +118,27 @@ def main() -> None:
         if (xdg / "systemd").exists():
             raise SystemExit("user --dry-run unexpectedly wrote a unit")
 
+        dashboard = invoke(binary, explicit_env, "--dashboard-port", "4412", "--dry-run")
+        assert dashboard.returncode == 0
+        assert 'Environment="SOULSTEADS_ROUTER_DASHBOARD_PORT=4412"' in dashboard.stdout
+        assert str(explicit.parent / "dashboard").replace("%", "%%") in dashboard.stdout
+        assert "SOULSTEADS_ROUTER_FIRST_ENDPOINT=1" in dashboard.stdout
+        assert "SOULSTEADS_ROUTER_DASHBOARD_PORT" not in user_preview.stdout
+        assert invoke(binary, env, "--user", "--dashboard").returncode != 0
+        assert not (xdg / "systemd").exists()
+        init = subprocess.run([str(binary), "setup", "init", str(root / "router"), "--port", "4412"],
+                              env=env, check=True, capture_output=True, text=True, timeout=10)
+        assert init.returncode == 0
+        managed = dict(env, SOULSTEADS_ROUTER_CONFIG=str(root / "router/config.yaml"))
+        conflict = invoke(binary, managed, "--dashboard-port", "4412")
+        assert conflict.returncode != 0 and "different ports" in conflict.stderr
+        assert not (xdg / "systemd").exists()
+        other = root / "dashboard-service"
+        installed = invoke(binary, dict(managed, XDG_CONFIG_HOME=str(other)), "--dashboard")
+        assert installed.returncode == 0, installed.stderr
+        assert "http://127.0.0.1:4012/dashboard" in installed.stdout
+        assert not (root / "router/dashboard").exists()
+        assert (root / "router/client.key").read_text().strip() not in installed.stdout
         system_preview = invoke(binary, env, "--system", "--run-as", account, "--dry-run")
         if system_preview.returncode:
             raise SystemExit(f"system preview failed: {system_preview.stderr}")

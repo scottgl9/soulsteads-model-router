@@ -206,7 +206,19 @@ absolute executable and the new per-user policy location
 These service defaults apply to source builds containing this change; the
 published v0.4.0 CLI uses its version-matched setup guide. XDG still selects
 the OS unit directory, not the product configuration directory.
-The installer does not validate the policy or start or restart the service.
+The installer writes the service definition without starting or restarting it.
+For a user service, add `--dashboard` to both install commands below to keep
+the operator console available at `http://127.0.0.1:4012/dashboard`. Choose
+`--dashboard-port 4412` instead to use another free port. The endpoint
+editor is available on generated managed setups. This option checks the
+policy and the two listener ports before writing. Previewing with
+`--dry-run` is read-only and does not require an existing policy.
+
+After starting the service, open the console and use the one-time setup code
+in `dashboard/setup-code` next to the config to create your operator account.
+Keep that code private. Applications connect to the inference port using
+`client.key`. These files are created in your private Router state directory.
+Omit both dashboard options to install an inference-only service.
 On macOS, installing the LaunchAgent also sets it up to start at future logins.
 
 For a user service, first copy the reviewed executable somewhere stable on your
