@@ -303,6 +303,13 @@ pub(super) async fn forward_validated(
             SelectionFailure::QueueExpired => {
                 ("capacity_queue_expired", "Capacity queue wait expired")
             }
+            SelectionFailure::RequestExpired => {
+                return json_error(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "timeout_budget",
+                    "Request deadline exceeded",
+                );
+            }
         };
         runtime.rejects.fetch_add(1, Ordering::Relaxed);
         crate::audit::rejection(code);
@@ -371,6 +378,14 @@ pub(super) async fn forward_validated(
                     allowed_routes: &credential.allowed_routes,
                     cloud_allowed: credential.cloud_allowed,
                     queue_window: queue_started.map(|since| (since, queue_wait)),
+                    request_window: direct_auto.then(|| {
+                        (
+                            started,
+                            Duration::from_secs(
+                                budget.map_or(policy.total_seconds, |budget| budget.total_seconds),
+                            ),
+                        )
+                    }),
                     direct_auto,
                 },
             ) {

@@ -65,6 +65,7 @@ pub(super) enum SelectionFailure {
     Capacity,
     Changed,
     QueueExpired,
+    RequestExpired,
 }
 
 pub(super) struct SelectedRoute {
@@ -308,6 +309,7 @@ pub(super) struct RouteSelection<'a> {
     pub(super) allowed_routes: &'a [String],
     pub(super) cloud_allowed: bool,
     pub(super) queue_window: Option<(Instant, Duration)>,
+    pub(super) request_window: Option<(Instant, Duration)>,
     // Do not alter the endpoint selection behavior of virtual/model policy
     // targets, even if their target happens to be the generated alias.
     pub(super) direct_auto: bool,
@@ -328,6 +330,7 @@ pub(super) fn select_route(
         allowed_routes,
         cloud_allowed,
         queue_window,
+        request_window,
         direct_auto,
     } = request;
     let auto = direct_auto && runtime.policy.generated_auto_alias.as_deref() == Some(alias_name);
@@ -338,14 +341,21 @@ pub(super) fn select_route(
             route_ineligibility(runtime, idx, stream, required_context, needs)
         }
     };
-    // Check within the selection lock and again after obtaining a permit:
-    // executor delay or lock contention must not admit expired queued work.
-    let queue_expired = || queue_window.is_some_and(|(since, wait)| since.elapsed() >= wait);
+    // Match forwarding's total-before-queue deadline order. Direct auto
+    // must not commit a placement after lock or health-check delay consumes
+    // the request budget; other aliases retain their existing queue contract.
+    let check_deadlines = || {
+        if auto && request_window.is_some_and(|(since, budget)| since.elapsed() >= budget) {
+            Err(SelectionFailure::RequestExpired)
+        } else if queue_window.is_some_and(|(since, wait)| since.elapsed() >= wait) {
+            Err(SelectionFailure::QueueExpired)
+        } else {
+            Ok(())
+        }
+    };
     // Serialize the utilization snapshot, tie rotation, and physical admission.
     let mut selection = runtime.selection.lock().unwrap();
-    if queue_expired() {
-        return Err(SelectionFailure::QueueExpired);
-    }
+    check_deadlines()?;
     let now = Instant::now();
     let lease_duration = Duration::from_secs(runtime.policy.config.affinity_lease_seconds);
     if now.duration_since(selection.last_prune) >= Duration::from_secs(60) {
@@ -505,9 +515,7 @@ pub(super) fn select_route(
         }
         let candidate = candidates.remove(0);
         let (idx, priority, fallback_only) = candidate;
-        if queue_expired() {
-            return Err(SelectionFailure::QueueExpired);
-        }
+        check_deadlines()?;
         if auto
             && let Some(reason) = state(idx)
             && reason != "full"
@@ -538,9 +546,7 @@ pub(super) fn select_route(
                 }
             });
         if let Ok(permit) = runtime.semaphores[idx].clone().try_acquire_owned() {
-            if queue_expired() {
-                return Err(SelectionFailure::QueueExpired);
-            }
+            check_deadlines()?;
             if auto
                 && let Some(reason) = state(idx)
                 && reason != "full"
@@ -551,12 +557,11 @@ pub(super) fn select_route(
                 continue;
             }
             if auto {
-                // Recheck after the added health observation; do not
-                // commit a placement if lock contention consumed the queue.
-                if queue_expired() {
-                    return Err(SelectionFailure::QueueExpired);
-                }
                 audit.update(runtime, idx, Eligibility::Eligible);
+                // Check immediately before the placement commit. If the
+                // request expired, the permit drops without refreshing a
+                // live lease, establishing a new lease or advancing rotation.
+                check_deadlines()?;
             }
             selection.sequence += 1;
             selection.last_selected[idx] = selection.sequence;
@@ -620,9 +625,7 @@ pub(super) fn select_route(
             candidates.retain(|c| !c.2);
         }
     }
-    if queue_expired() {
-        return Err(SelectionFailure::QueueExpired);
-    }
+    check_deadlines()?;
     // Classify the final authorized/compatible snapshot. If capacity has
     // changed again, do not report saturation based on the earlier attempts.
     let mut observed_free = false;
@@ -633,6 +636,9 @@ pub(super) fn select_route(
             Some("full") => observed_full = true,
             _ => (),
         }
+    }
+    if auto {
+        check_deadlines()?;
     }
     let (failure, reason) = if observed_free {
         (SelectionFailure::Changed, SelectionReason::CapacityChanged)

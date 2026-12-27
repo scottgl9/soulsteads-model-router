@@ -705,6 +705,7 @@ fn select_test_route(
             allowed_routes: &[],
             cloud_allowed: false,
             queue_window: None,
+            request_window: None,
             direct_auto: false,
         },
     )

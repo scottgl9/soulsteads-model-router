@@ -78,5 +78,8 @@ authorized, compatible and serving), `serving_capacity_changed` (a race
 changed the bounded admission snapshot), and `capacity_queue_expired` (the
 opt-in wait budget ran out). Request-level validation retains specific
 context/capability errors, and the overall deadline still returns 504
-`timeout_budget`. These generic responses disclose no route or credential
+`timeout_budget`. Direct-auto admission checks both deadlines again under
+the selection lock immediately before committing a physical placement:
+when already expired it does not refresh a live affinity lease, create a
+new one or advance selection rotation. These generic responses disclose no route or credential
 details. Existing explicit alias error contracts are unchanged.

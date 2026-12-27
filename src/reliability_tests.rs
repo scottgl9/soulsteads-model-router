@@ -1270,6 +1270,7 @@ async fn generated_auto_racing_admissions_respect_physical_permits() {
                     allowed_routes: &[],
                     cloud_allowed: false,
                     queue_window: None,
+                    request_window: None,
                     direct_auto: true,
                 },
             )
@@ -1299,6 +1300,122 @@ async fn generated_auto_racing_admissions_respect_physical_permits() {
     );
     assert_eq!(routes[free].calls.load(Ordering::Relaxed), 1);
     drop((first, held0, held1));
+}
+
+#[tokio::test]
+async fn generated_auto_overall_deadline_refuses_placement_after_selection_lock_wait() {
+    let routes = auto_reply_routes(1).await;
+    let (_dir, mut runtime, headers) = auto_route_fixture(&routes, false, &[]);
+    Arc::get_mut(&mut runtime)
+        .unwrap()
+        .policy
+        .config
+        .class_timeout_budgets
+        .insert(
+            "test".into(),
+            config::ClassTimeoutBudget {
+                total_seconds: 1,
+                attempt_seconds: 1,
+                ..Default::default()
+            },
+        );
+    // First establish a live affinity lease via an actual successful request.
+    assert_eq!(
+        invoke(runtime.clone(), headers.clone(), "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let credential = runtime.auth.read().unwrap().credentials["fixture"].clone();
+    let pinned_key = affinity_key(&headers, &credential, "test")
+        .unwrap()
+        .unwrap();
+    for (fresh, stream) in [(false, false), (true, true)] {
+        let mut headers = headers.clone();
+        if fresh {
+            headers.insert(
+                "x-soulsteads-router-session",
+                "new-fixture-conversation".parse().unwrap(),
+            );
+        }
+        let requested_key = affinity_key(&headers, &credential, "test")
+            .unwrap()
+            .unwrap();
+        let (before, sequence, rotation) = {
+            let state = runtime.selection.lock().unwrap();
+            (
+                state.leases[&pinned_key],
+                state.sequence,
+                state.last_selected.clone(),
+            )
+        };
+        let calls = routes[0].calls.load(Ordering::Relaxed);
+        let idle = credential.class_semaphore.available_permits();
+        assert_eq!(runtime.semaphores[0].available_permits(), 2);
+        let (ready, wait_ready) = std::sync::mpsc::sync_channel(0);
+        let holder_runtime = runtime.clone();
+        let class = credential.class_semaphore.clone();
+        let holder = std::thread::spawn(move || {
+            let _lock = holder_runtime.selection.lock().unwrap();
+            ready.send(()).unwrap();
+            // Wait for the actual handler to take its credential permit before
+            // withholding the selection lock beyond the one-second budget.
+            let start = Instant::now();
+            while class.available_permits() == idle {
+                assert!(start.elapsed() < Duration::from_secs(3));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(1400));
+        });
+        wait_ready.recv().unwrap();
+        let response = invoke(runtime.clone(), headers, "chat", json!({"stream":stream})).await;
+        holder.join().unwrap();
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(response_code(response).await, "timeout_budget");
+        assert_eq!(routes[0].calls.load(Ordering::Relaxed), calls);
+        assert_eq!(runtime.semaphores[0].available_permits(), 2);
+        let state = runtime.selection.lock().unwrap();
+        let after = state.leases[&pinned_key];
+        assert_eq!(after.route_idx, before.route_idx);
+        assert_eq!(after.created_at, before.created_at);
+        assert_eq!(
+            after.last_seen, before.last_seen,
+            "expired request refreshed the live lease"
+        );
+        assert_eq!(
+            state.sequence, sequence,
+            "expired request advanced rotation"
+        );
+        assert_eq!(state.last_selected, rotation);
+        if fresh {
+            assert!(
+                !state.leases.contains_key(&requested_key),
+                "expired request established a new lease"
+            );
+        }
+    }
+    // Refusing an expired attempt does not poison otherwise available
+    // capacity: a fresh request for the previously unplaced session succeeds.
+    let mut retry_headers = headers;
+    retry_headers.insert(
+        "x-soulsteads-router-session",
+        "new-fixture-conversation".parse().unwrap(),
+    );
+    let retry_key = affinity_key(&retry_headers, &credential, "test")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        invoke(runtime.clone(), retry_headers, "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[0].calls.load(Ordering::Relaxed), 2);
+    assert_eq!(runtime.semaphores[0].available_permits(), 2);
+    assert_eq!(
+        runtime.selection.lock().unwrap().leases[&retry_key].route_idx,
+        0
+    );
 }
 
 #[tokio::test]
@@ -1373,6 +1490,7 @@ async fn generated_auto_direct_preference_does_not_change_model_policy_selection
                 allowed_routes: &[],
                 cloud_allowed: false,
                 queue_window: None,
+                request_window: None,
                 direct_auto,
             },
         )
@@ -3200,6 +3318,7 @@ async fn missing_capability_logs_exact_safe_enums_with_request_id() {
                     allowed_routes: &[],
                     cloud_allowed: false,
                     queue_window: None,
+                    request_window: None,
                     direct_auto: false,
                 },
             )
