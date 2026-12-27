@@ -12,10 +12,12 @@ import runpy
 import stat
 
 BUNDLE = Path(__file__).resolve().parents[1] / "vendor/soulsteads-platform"
-SOURCE_COMMIT = "ea2e08ec4a86508fa34d7a32b639c0ee8504b59a"
-MANIFEST_SHA256 = "1772100048a0da75c0a3257b41cf505bb62a2e31a5c0b190460bb51e3805b078"
+SOURCE_COMMIT = "9b1cd292266ca56c4e20004e479198d3e01951dc"
+MANIFEST_SHA256 = "ef6f61c35705aeab18c81d91ac3456a636e5b358cf8a97e731d2bc4226644607"
 REPOSITORY = "https://github.com/soulsteads/soulsteads-platform"
 SOURCES = {
+    "rust-strict-json": "crates/platform-config/src/strict_json.rs",
+    "rust-local-decision": "crates/platform-local-decision/src/local_decision.rs",
     "python-release": "tooling/platform_release.py",
     "python-elf-projection": "tooling/platform_elf_projection.py",
 }
@@ -68,7 +70,7 @@ def verify(bundle=BUNDLE):
 
 
 def load_component(name):
-    if name not in SOURCES:
+    if name not in SOURCES or not name.startswith("python-"):
         raise ValueError("Unknown Platform build component")
     verify(BUNDLE)
     return runpy.run_path(str(BUNDLE / Path(SOURCES[name]).name))

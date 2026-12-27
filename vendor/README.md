@@ -1,21 +1,20 @@
 # Reviewed Platform build-time components
 
-This source bundle provides the shared pure Python release and ELF
-projection helpers. It is not a Rust dependency and contains no runtime
-fetch. The vendored files are exact committed public source from
-[Platform ea2e08ec](https://github.com/soulsteads/soulsteads-platform/tree/ea2e08ec4a86508fa34d7a32b639c0ee8504b59a),
+This source bundle contains Python packaging helpers and two Rust modules
+compiled into the binary. It needs no Platform service or runtime download. The vendored files are exact committed public source from
+[Platform 9b1cd292](https://github.com/soulsteads/soulsteads-platform/tree/9b1cd292266ca56c4e20004e479198d3e01951dc),
 under Apache-2.0 (see the repository LICENSE and NOTICE).
 
 The exact reviewed manifest SHA-256 is
-1772100048a0da75c0a3257b41cf505bb62a2e31a5c0b190460bb51e3805b078.
-The scripts verify the independent pin and both selected component hashes
+ef6f61c35705aeab18c81d91ac3456a636e5b358cf8a97e731d2bc4226644607.
+The scripts verify the independent pin and all selected component hashes
 before using the fixed local helper filenames. Existing native artifact
 policy and qualification remain product-owned.
 
 For a reviewed pin update, use the immutable
-[Platform exporter ea2e08ec](https://github.com/soulsteads/soulsteads-platform/blob/ea2e08ec4a86508fa34d7a32b639c0ee8504b59a/tooling/component_bundle.py)
-from a trusted local checkout, selecting python-release and
-python-elf-projection in a new output directory. Independently review the
+[Platform exporter 9b1cd292](https://github.com/soulsteads/soulsteads-platform/blob/9b1cd292266ca56c4e20004e479198d3e01951dc/tooling/component_bundle.py)
+from a trusted local checkout, selecting python-release, python-elf-projection,
+rust-strict-json and rust-local-decision in a new output directory. Independently review the
 source commit, generated manifest pin and component identities. Update
 the loader pin and test review pins explicitly as part of the reviewed
 source change. No developer network access is needed for normal packaging
@@ -34,3 +33,5 @@ bundle, independent manifest pin and tests in the same reviewed commit.
 A source archive, crate or installed release does not initialize the
 submodule. It retains the generated build inputs and existing offline
 product verification; no runtime or package-consumer fetch is required.
+
+The build also includes the exact `rust-strict-json` component for bounded parsing with duplicate-key rejection. The optional `rust-local-decision` client uses it for local Vela choices. Operator consent, allowed inputs, and execution policy stay in this product.

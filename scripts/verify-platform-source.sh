@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI only: independently pinned, fresh trusted public source checkout.
-PLATFORM_COMMIT=ea2e08ec4a86508fa34d7a32b639c0ee8504b59a
-PLATFORM_MANIFEST_SHA256=1772100048a0da75c0a3257b41cf505bb62a2e31a5c0b190460bb51e3805b078
+PLATFORM_COMMIT=9b1cd292266ca56c4e20004e479198d3e01951dc
+PLATFORM_MANIFEST_SHA256=ef6f61c35705aeab18c81d91ac3456a636e5b358cf8a97e731d2bc4226644607
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
@@ -25,4 +25,6 @@ git -c submodule.recurse=false -c credential.helper= submodule update --init --c
 python3 -B platform/tooling/component_bundle.py verify-consumer \
   --consumer . --bundle vendor/soulsteads-platform \
   --commit "$PLATFORM_COMMIT" --component python-release --component python-elf-projection \
+  --component rust-strict-json \
+  --component rust-local-decision \
   --manifest-sha256 "$PLATFORM_MANIFEST_SHA256"

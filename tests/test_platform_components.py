@@ -21,21 +21,30 @@ class PlatformComponents(unittest.TestCase):
     def test_exact_reviewed_manifest_and_component_bytes(self):
         # Independent immutable review pins, not read from components.json.
         self.assertEqual(sha256((BUNDLE / "components.json").read_bytes()).hexdigest(),
-                         "1772100048a0da75c0a3257b41cf505bb62a2e31a5c0b190460bb51e3805b078")
+                         "ef6f61c35705aeab18c81d91ac3456a636e5b358cf8a97e731d2bc4226644607")
         manifest = S["verify"]()
-        self.assertEqual(manifest["source_commit"], "ea2e08ec4a86508fa34d7a32b639c0ee8504b59a")
+        self.assertEqual(manifest["source_commit"], "9b1cd292266ca56c4e20004e479198d3e01951dc")
         for file, source, digest in [
             ("platform_release.py", "tooling/platform_release.py",
              "94167973b49de7e6d383ad2b15b32dca9109d2d417ea67bbbec956c2e2a4f0f1"),
             ("platform_elf_projection.py", "tooling/platform_elf_projection.py",
              "9a08e9813bcd0694e4fc21bb6aff1b25c890b7adaf9e7e5f3775da9312b56b22"),
+            ("strict_json.rs", "crates/platform-config/src/strict_json.rs",
+             "527360dc4f5ec44948994e68b9c6dce62066c716cd9a0c67f186316f0a1acd5a"),
+            ("local_decision.rs", "crates/platform-local-decision/src/local_decision.rs",
+             "b28a2d8fe3ec1100acd5f133bf610a54d2708b40793ca284a9acce7d13f1ddf8"),
         ]:
             info = next(x for x in manifest["components"].values() if x["file"] == file)
             self.assertEqual(info["source"], source)
             self.assertEqual(sha256((BUNDLE / file).read_bytes()).hexdigest(), digest)
 
+    def test_rust_sources_are_verified_and_never_executed_as_build_helpers(self):
+        for name in ("rust-local-decision", "rust-strict-json"):
+            with self.assertRaisesRegex(ValueError, "Unknown Platform build component"):
+                S["load_component"](name)
+
     def test_manifest_and_component_tampering_refused(self):
-        for file in ["components.json", "platform_release.py", "platform_elf_projection.py"]:
+        for file in ["components.json", "platform_release.py", "platform_elf_projection.py", "strict_json.rs", "local_decision.rs"]:
             with self.subTest(file=file):
                 bundle = self.fixture()
                 with (bundle / file).open("ab") as stream:

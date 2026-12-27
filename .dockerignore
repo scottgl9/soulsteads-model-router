@@ -7,6 +7,10 @@
 !NOTICE
 !third_party/LiteLLM-LICENSE.txt
 !src/**
+!vendor/
+!vendor/soulsteads-platform/
+!vendor/soulsteads-platform/strict_json.rs
+!vendor/soulsteads-platform/local_decision.rs
 !assets/dashboard.html
 !assets/dashboard.css
 !assets/dashboard.js

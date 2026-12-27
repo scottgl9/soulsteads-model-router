@@ -3,6 +3,8 @@ WORKDIR /src
 ENV CARGO_BUILD_JOBS=2
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src/ src/
+COPY vendor/soulsteads-platform/strict_json.rs vendor/soulsteads-platform/strict_json.rs
+COPY vendor/soulsteads-platform/local_decision.rs vendor/soulsteads-platform/local_decision.rs
 # .dockerignore allowlists the assets included in this build context.
 COPY assets/ assets/
 RUN cargo build --release --locked --bin soulsteads-router
