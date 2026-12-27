@@ -21,6 +21,8 @@ use std::{
 };
 
 const ROUTER_PORT: u16 = 4011;
+// Match the largest per-class limit supported by the key-store policy.
+const MAX_SETUP_CLIENT_LANES: usize = 1024;
 const CONFIG: &CStr = c"config.yaml";
 const KEY: &CStr = c"client.key";
 const SETUP_USAGE: &str = "Usage:
@@ -197,7 +199,7 @@ impl ManagedSetup {
     }
 }
 
-fn policy(dir: &Path, managed: &ManagedSetup) -> io::Result<Vec<u8>> {
+fn policy(dir: &Path, managed: &ManagedSetup, include_pool_limit: bool) -> io::Result<Vec<u8>> {
     let key = dir.join("client.key");
     let key = key
         .to_str()
@@ -279,6 +281,16 @@ fn policy(dir: &Path, managed: &ManagedSetup) -> io::Result<Vec<u8>> {
         allowed_aliases.push(json!("auto"));
     }
     let mut credential = json!({"name":"setup-client", "key_file":key, "aliases":allowed_aliases, "allowed_routes":allowed_routes, "class":"interactive", "operator":false});
+    if include_pool_limit && let Some(context) = managed.auto_context {
+        let limit = managed
+            .auto_candidates(context)
+            .map(|endpoint| endpoint.lanes)
+            .sum::<usize>()
+            .min(MAX_SETUP_CLIENT_LANES);
+        if limit > config::default_inflight() {
+            credential["max_in_flight"] = json!(limit);
+        }
+    }
     if managed.endpoints.iter().any(|e| e.provider == "openai") {
         credential["cloud_allowed"] = json!(true);
     }
@@ -385,7 +397,9 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
     };
     // Accept only configs this setup flow generated (including the legacy
     // single local-server route), never arbitrary operator config.
-    if bytes == policy(dir, &managed)? {
+    if bytes == policy(dir, &managed, true)?
+        || (auto_context.is_some() && bytes == policy(dir, &managed, false)?)
+    {
         return Ok(managed);
     }
     if managed.endpoints.len() == 1 && port == ROUTER_PORT && auto_context.is_none() {
@@ -511,13 +525,14 @@ pub(super) async fn check_endpoint_chat(
     api_key: Option<&str>,
 ) -> bool {
     let body = text_check_payload(model, api_key.is_some());
-    let mut request = client
-        .post(format!("{base_url}/chat/completions"))
-        .timeout(if api_key.is_some() {
-            TEXT_CHECK_TIMEOUT
-        } else {
-            LOCAL_TEXT_CHECK_TIMEOUT
-        });
+    let mut request =
+        client
+            .post(format!("{base_url}/chat/completions"))
+            .timeout(if api_key.is_some() {
+                TEXT_CHECK_TIMEOUT
+            } else {
+                LOCAL_TEXT_CHECK_TIMEOUT
+            });
     let kind = if let Some(key) = api_key {
         request = request.bearer_auth(key);
         config::RouteKind::Cloud
@@ -1100,7 +1115,7 @@ fn write_managed(
     let mut managed = parse_managed(&path, &before)?;
     let (_, key) = snapshot(&dir, KEY, 256)?;
     let delete_key_after_publish = change(&dir, &mut managed)?;
-    let bytes = policy(&path, &managed)?;
+    let bytes = policy(&path, &managed, true)?;
     let parsed = serde_yaml::from_slice(&bytes).map_err(io::Error::other)?;
     config::load_parsed(parsed).map_err(io::Error::other)?;
     let name =
@@ -1155,7 +1170,7 @@ fn initialize(path: &Path, managed: &ManagedSetup) -> io::Result<PathBuf> {
     let dir_path = root.join(name);
     // The documented startup/service command uses the absolute config path.
     crate::auth_control::validate_control_paths(&dir_path.join("config.yaml"), None)?;
-    let bytes = policy(&dir_path, managed)?;
+    let bytes = policy(&dir_path, managed, true)?;
     let key = format!("{}\n", random_token()?);
     let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
     // SAFETY: name is one NUL-terminated leaf beneath the live parent FD.

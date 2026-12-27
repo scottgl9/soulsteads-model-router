@@ -14,7 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from threading import Event, Lock, Thread
+from threading import Barrier, Event, Lock, Thread
 import time
 from dashboard_http import MODEL, fixture_backend
 
@@ -618,6 +618,8 @@ def auto_backend(model):
             prompt = data["messages"][-1]["content"]
             if prompt.startswith("fixture-client-"):
                 self.server.attempts.append(prompt)
+            if prompt == "fixture-client-overlap" and self.server.overlap is not None:
+                self.server.overlap.wait(timeout=5)
             if not self.server.ready:
                 return self.reply({}, 503)
             if data.get("stream"):
@@ -644,6 +646,7 @@ def auto_backend(model):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.ready = True
         server.attempts = []
+        server.overlap = None
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -717,6 +720,53 @@ def run_auto_pool(binary, parent):
         print("PASS: auto pools verified streaming/tool routes and fails over and recovers without a restart")
 
 
+def run_auto_concurrency(binary, parent):
+    state = parent / "auto-concurrent"
+    port = unused_port()
+    with contextlib.ExitStack() as stack:
+        backends = [stack.enter_context(auto_backend(f"concurrent-{i}")) for i in range(3)]
+        urls = [f"http://127.0.0.1:{backend.server_port}" for backend in backends]
+        command = [binary, "setup", "auto"]
+        subprocess.run([*command, *urls, "--directory", state, "--port", str(port)],
+                       check=True, capture_output=True, timeout=25)
+        config = state / "config.yaml"
+        key = (state / "client.key").read_text().strip()
+        policy = json.loads(config.read_bytes())
+        setup_credential = policy["credentials"][0]
+        assert setup_credential["name"] == "setup-client"
+        assert setup_credential.pop("max_in_flight") == 3
+        # Emulate the canonical policy from before the setup-client lane field.
+        config.write_text(json.dumps(policy, indent=2, ensure_ascii=False) + "\n")
+        subprocess.run([*command, state], check=True, capture_output=True, timeout=15)
+        assert json.loads(config.read_bytes())["credentials"][0]["max_in_flight"] == 3
+        assert (state / "client.key").read_text().strip() == key
+
+        with start(binary, state):
+            for _ in range(50):
+                status = subprocess.run([binary, "status", config, "--json"],
+                                        capture_output=True, text=True, timeout=5)
+                if status.returncode == 0 and all(route["state"] == "serving"
+                        for route in json.loads(status.stdout)["routes"].values()):
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("Three concurrent fixture backends did not qualify")
+            barrier = Barrier(len(backends))
+            for backend in backends:
+                backend.overlap = barrier
+            def chat():
+                return request(port, "/v1/chat/completions", "POST", {
+                    "model": "auto", "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "fixture-client-overlap"}],
+                }, {"Authorization": f"Bearer {key}"})
+            with ThreadPoolExecutor(len(backends)) as workers:
+                futures = [workers.submit(chat) for _ in backends]
+                replies = [future.result(timeout=10) for future in futures]
+            assert [status for status, _, _ in replies] == [200] * len(backends)
+            assert all(backend.attempts.count("fixture-client-overlap") == 1 for backend in backends)
+    print("PASS: older auto policy upgrades its setup-client limit and serves three simultaneous requests")
+
+
 def run_browser(binary, parent, port):
     state = parent / "chromium-router"
     with socket.socket() as listener:
@@ -777,5 +827,6 @@ if __name__ == "__main__":
         run(binary, parent, first)
         run_online_cli(binary, parent, first)
         run_auto_pool(binary, parent)
+        run_auto_concurrency(binary, parent)
         if args.browser:
             run_browser(binary, parent, first)

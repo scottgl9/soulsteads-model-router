@@ -577,7 +577,7 @@ fn default_rpm() -> u32 {
 fn default_burst() -> u32 {
     10
 }
-fn default_inflight() -> usize {
+pub(crate) fn default_inflight() -> usize {
     2
 }
 
@@ -1489,7 +1489,10 @@ pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
             .filter(|route| {
                 route.enabled
                     && route.context_limit >= context
-                    && route.capabilities.iter().any(|capability| capability == "text")
+                    && route
+                        .capabilities
+                        .iter()
+                        .any(|capability| capability == "text")
                     && !matches!(
                         route.kind,
                         RouteKind::Embedding | RouteKind::Systemone | RouteKind::Cloud
@@ -2403,12 +2406,16 @@ mod auto_alias_tests {
         let options = serde_json::json!({"enabled":true,"tools":true});
         assert!(auto_policy(serde_json::json!([text]), options.clone()).is_err());
         let policy = auto_policy(serde_json::json!([text, tools]), options).unwrap();
-        assert_eq!(policy.config.aliases["auto"].capabilities, ["text", "tools"]);
+        assert_eq!(
+            policy.config.aliases["auto"].capabilities,
+            ["text", "tools"]
+        );
         assert_eq!(auto_routes(&policy).len(), 2);
         let legacy = auto_policy(
             serde_json::json!([tools]),
             serde_json::json!({"enabled":true}),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(legacy.config.aliases["auto"].capabilities, ["text"]);
     }
 
