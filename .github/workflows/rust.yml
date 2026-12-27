@@ -132,7 +132,8 @@ jobs:
         mkdir -p "$SOULSTEADS_AUTH_SCREENSHOT_DIR"
         export SOULSTEADS_CHROMIUM_SANDBOX=1
         python3 -B tests/dashboard_http.py --browser
-    - name: Publish disposable owner enrollment screenshots
+        python3 -B tests/dashboard_workspace_layout.py target/debug/soulsteads-router --screenshots "$RUNNER_TEMP/router-auth-qa"
+    - name: Publish disposable owner enrollment and workspace screenshots
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: router-auth-qa

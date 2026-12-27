@@ -6,68 +6,48 @@
   <title>Model Router · Soulsteads</title>
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/assets/dashboard.css">
-<style id="soulsteads-gateway-theme">
-:root {
-  color-scheme: light;
-  --canvas: #f3f5f7; --surface: #fff; --text: #152333;
-  --secondary: #526274; --border: #d8e0e8; --accent: #146254;
-  --accent-hover: #0d5146; --soft: #e8f3ef; --focus: #1261c1;
-  --rail: #132131; --card-radius: .75rem;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-html { background: var(--canvas); }
-body { margin: 0; background: var(--canvas); color: var(--text); font-family: inherit; line-height: 1.5; }
-header, nav, aside { color: var(--text); }
-body { background: var(--canvas) !important; color: var(--text) !important; }
-aside, [class*="sidebar"], [class*="rail"] { background: var(--rail); color: #fff; }
-aside a, [class*="sidebar"] a, [class*="rail"] a { color: #fff; }
-main, article, .card, .panel, .modal, .dialog { background-color: var(--surface); border: 1px solid var(--border); }
-button, input[type="submit"], input[type="button"] { background-color: var(--accent); color: #fff; border: 1px solid var(--accent); border-radius: .5rem; }
-button:hover, input[type="submit"]:hover, input[type="button"]:hover { background-color: var(--accent-hover); color: #fff; }
-main, section, article, form, .card, .panel, .modal, .dialog { color: var(--text); }
-main, article, .card, .panel, .modal, .dialog, form { border-radius: var(--card-radius); }
-a { color: var(--accent); }
-a:hover { color: var(--accent-hover); }
-button, input, select, textarea { font: inherit; }
-button, input[type="submit"], input[type="button"] { min-height: 2.5rem; }
-button, [role="button"], input[type="submit"], input[type="button"] { cursor: pointer; }
-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-input, select, textarea { color: var(--text); background: var(--surface); border-color: var(--border); }
-::placeholder { color: var(--secondary); opacity: 1; }
-@media (max-width: 640px) { body { overflow-wrap: anywhere; } main { width: auto; max-width: 100%; } table { display: block; max-width: 100%; overflow-x: auto; } button, input[type="submit"] { max-width: 100%; } }
-</style>
 </head>
-<body>
+<body class="router-dashboard">
   <a class="skip-link" href="#router-content">Skip to dashboard</a>
   <aside class="sidebar" aria-label="Router workspace">
+    <div class="sidebar-top">
     <a class="sidebar-brand" href="#overview-heading">
       <img src="/favicon.png" width="32" height="32" alt="">
       <span><span class="suite-label">Soulsteads</span><strong>Model Router</strong></span>
     </a>
+    <button id="section-toggle" class="section-toggle" type="button" aria-expanded="false" aria-controls="operator-nav" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      <span>Sections</span>
+    </button>
+    </div>
     <nav id="operator-nav" aria-label="Dashboard sections">
       <div class="nav-group">
         <span class="nav-label">Workspace</span>
-        <a href="#overview-heading" aria-current="location"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
-        <a href="#first-endpoint-heading" hidden>Model endpoints</a>
-        <a href="#routes-heading"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 12h4m0 0 5-7h1m-6 7 5 7h1"/></svg>Routes</a>
+        <a href="#overview-heading" data-view="overview" aria-current="location"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
+        <a href="#first-endpoint-heading" data-view="endpoints" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg>Model endpoints</a>
+        <a href="#routes-heading" data-view="routes"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 12h4m0 0 5-7h1m-6 7 5 7h1"/></svg>Routes</a>
       </div>
       <div class="nav-group">
         <span class="nav-label">Policy</span>
-        <a href="#routing-heading"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h14M9 3v4m6 3v4m-5 3v4"/></svg>Routing policies</a>
-        <a href="#alias-heading"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg>Model aliases</a>
+        <a href="#routing-heading" data-view="routing"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h14M9 3v4m6 3v4m-5 3v4"/></svg>Routing policies</a>
+        <a href="#alias-heading" data-view="aliases"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg>Model aliases</a>
       </div>
       <div class="nav-group">
         <span class="nav-label">Diagnostics</span>
-        <a href="#probes-heading"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Recent probes</a>
-        <a href="#telemetry-heading">Request telemetry</a>
-        <a href="#policy-heading"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Policy &amp; affinity</a>
+        <a href="#probes-heading" data-view="probes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Recent probes</a>
+        <a href="#telemetry-heading" data-view="telemetry"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16M8 15l4-5 3 3 5-7"/></svg>Request telemetry</a>
+        <a href="#policy-heading" data-view="policy"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Policy &amp; affinity</a>
+        <a href="#all-heading" data-view="all"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h16M4 5v14"/></svg>All panels</a>
       </div>
     </nav>
+    <div class="sidebar-footer">
+      <span class="sidebar-footer-mark" aria-hidden="true">◎</span><span><strong>Operator console</strong><small>Monitor routes · manage settings</small></span>
+    </div>
   </aside>
   <main id="router-content" class="shell" tabindex="-1">
     <header class="masthead">
       <div>
-        <p class="eyebrow">Soulsteads</p>
+        <p class="workspace-crumb">Workspace <span aria-hidden="true">/</span> <strong id="current-view-label">Overview</strong></p>
         <h1 id="overview-heading" tabindex="-1">Model Router</h1>
         <p class="subtitle">Read-only operator dashboard</p>
       </div>
@@ -94,16 +74,51 @@ input, select, textarea { color: var(--text); background: var(--surface); border
     </section>
 
     <p id="notice" class="notice" role="status" >The dashboard script must load before you can connect.</p>
+    <section class="all-heading" data-router-view="all" aria-labelledby="all-heading">
+      <p class="eyebrow">Complete status reference</p><h2 id="all-heading" tabindex="-1">All panels</h2>
+      <p class="section-note">All dashboard sections in a single page. Use the navigation for a focused view.</p>
+    </section>
+    <section class="overview-panel" data-router-view="overview" aria-labelledby="overview-summary-heading">
+      <div class="overview-heading">
+        <div><p class="eyebrow">Router status</p><h2 id="overview-summary-heading">At a glance</h2>
+          <p class="section-note">A snapshot of route availability and request activity. Select a section to investigate or change saved settings.</p></div>
+        <a class="secondary-link" href="#routes-heading">View routes <span aria-hidden="true">→</span></a>
+      </div>
+      <section id="summary" class="summary-grid" aria-label="Router summary"></section>
+      <div class="overview-shortcuts">
+        <article class="panel overview-route-panel" aria-labelledby="overview-routes-heading">
+          <div class="section-heading"><div><p class="eyebrow">Capacity and health</p><h2 id="overview-routes-heading">Route snapshot</h2></div></div>
+          <p class="section-note">Current evidence, not a reserve of capacity.</p>
+          <div id="overview-route-list"><p class="empty">Load router status to see routes.</p></div>
+          <a class="secondary-link" href="#routes-heading">Inspect routes <span aria-hidden="true">→</span></a>
+        </article>
+        <article class="panel overview-next" aria-labelledby="overview-next-heading">
+          <p class="eyebrow">Next steps</p><h2 id="overview-next-heading">Manage your Router</h2>
+          <div class="quick-links">
+            <a id="overview-endpoint-link" href="#first-endpoint-heading" hidden><strong>Set up a model endpoint</strong><span>Discover live models and save a configuration.</span><span aria-hidden="true" class="quick-arrow">→</span></a>
+            <a href="#alias-heading"><strong>Model aliases</strong><span>See which upstream models clients can request.</span><span aria-hidden="true" class="quick-arrow">→</span></a>
+            <a href="#routing-heading"><strong>Routing policies</strong><span>Inspect rule order and validate a routing draft.</span><span aria-hidden="true" class="quick-arrow">→</span></a>
+            <a href="#telemetry-heading"><strong>Request telemetry</strong><span>Inspect recent request stages and outcomes.</span><span aria-hidden="true" class="quick-arrow">→</span></a>
+          </div>
+        </article>
+      </div>
+    </section>
 
-    <section id="first-endpoint" class="panel route-detail" aria-labelledby="first-endpoint-heading" hidden>
+
+    <section id="first-endpoint" class="panel route-detail endpoint-page" data-router-view="endpoints" aria-labelledby="first-endpoint-heading" hidden>
       <div class="section-heading">
-        <h2 id="first-endpoint-heading" tabindex="-1">Model endpoints</h2>
+        <div><p class="eyebrow">Saved separately</p><h2 id="first-endpoint-heading" tabindex="-1">Model endpoints</h2></div>
         <button id="first-endpoint-refresh" type="button">Refresh endpoints</button>
       </div>
       <p class="section-note">Check a model server, choose what to route, and save it. Saving changes the configuration, not the running Router.</p>
-      <p id="first-endpoint-activation" class="section-note">Checking the saved configuration…</p>
-      <div id="first-endpoint-list"></div>
+      <p id="first-endpoint-activation" class="section-note endpoint-activation" role="status" data-state="checking">Checking the saved configuration…</p>
+      <div class="endpoint-saved"><h3>Saved endpoints</h3><div id="first-endpoint-list"></div></div>
       <form id="first-endpoint-form" hidden>
+        <ol class="endpoint-steps" aria-label="Endpoint configuration steps">
+          <li data-endpoint-step="connect"><span aria-hidden="true">1</span><strong>Connect server</strong><small>Discover models</small></li>
+          <li data-endpoint-step="model"><span aria-hidden="true">2</span><strong>Choose model</strong><small>Set alias and limits</small></li>
+          <li data-endpoint-step="save"><span aria-hidden="true">3</span><strong>Verify &amp; save</strong><small>Restart separately</small></li>
+        </ol>
         <fieldset id="first-endpoint-fields" disabled>
           <legend>Add an endpoint</legend>
           <div class="endpoint-grid">
@@ -148,11 +163,10 @@ input, select, textarea { color: var(--text); background: var(--surface); border
           </div>
         </fieldset>
       </form>
-      <div id="first-endpoint-list"></div>
       <p id="first-endpoint-status" class="section-note" role="status" tabindex="-1"></p>
     </section>
 
-    <section class="panel route-detail" aria-labelledby="telemetry-heading">
+    <section class="panel route-detail" data-router-view="telemetry" aria-labelledby="telemetry-heading">
       <div class="section-heading">
         <h2 id="telemetry-heading" tabindex="-1">Live request telemetry</h2>
         <label class="filter-label" for="telemetry-filter">Search recent events
@@ -162,9 +176,9 @@ input, select, textarea { color: var(--text); background: var(--surface); border
       <p class="section-note">Search the latest status snapshot. Up to 30 matches are shown, newest first. No prompt or response text is stored in this view.</p>
       <div id="realtime-telemetry"><p class="empty">No telemetry loaded.</p></div>
     </section>
-    <section id="summary" class="summary-grid" aria-label="Router summary"></section>
 
-    <section class="panel routes-panel" aria-labelledby="routes-heading">
+
+    <section class="panel routes-panel" data-router-view="routes" aria-labelledby="routes-heading">
       <div class="section-heading">
         <div>
           <p class="eyebrow">Routing evidence</p>
@@ -193,12 +207,12 @@ input, select, textarea { color: var(--text); background: var(--surface); border
       <div id="routes" class="route-grid" aria-live="polite"></div>
     </section>
 
-    <section id="route-detail" class="panel route-detail" aria-labelledby="route-detail-heading" aria-describedby="route-triage-note">
+    <section id="route-detail" class="panel route-detail" data-router-view="routes" aria-labelledby="route-detail-heading" aria-describedby="route-triage-note">
       <div class="section-heading"><div><p class="eyebrow">Selected route</p><h2 id="route-detail-heading">Route triage details</h2></div></div>
       <div id="route-detail-content" class="route-detail-content"><p class="empty">Select a route to inspect its status snapshot.</p></div>
     </section>
 
-    <section class="panel routing-panel" aria-labelledby="routing-heading">
+    <section class="panel routing-panel" data-router-view="routing" aria-labelledby="routing-heading">
       <div class="section-heading">
         <div>
           <p class="eyebrow">Routing intelligence</p>
@@ -217,7 +231,7 @@ input, select, textarea { color: var(--text); background: var(--surface); border
       <div id="routing-policies" class="list" aria-live="polite"></div>
     </section>
 
-    <section class="panel route-detail" aria-labelledby="alias-heading">
+    <section class="panel route-detail" data-router-view="aliases" aria-labelledby="alias-heading">
       <div class="section-heading">
         <div><p class="eyebrow">Configured mappings</p><h2 id="alias-heading" tabindex="-1">Model aliases &amp; endpoints</h2></div>
         <label class="filter-label" for="alias-filter">Search aliases
@@ -228,12 +242,12 @@ input, select, textarea { color: var(--text); background: var(--surface); border
       <div id="alias-catalog" class="list" aria-live="polite"></div>
     </section>
 
-    <section class="details-grid">
-      <section class="panel" aria-labelledby="probes-heading">
+    <section class="details-grid" data-router-view="probes policy">
+      <section class="panel" data-router-view="probes" aria-labelledby="probes-heading">
         <div class="section-heading"><div><p class="eyebrow">Qualification</p><h2 id="probes-heading" tabindex="-1">Recent probes</h2></div></div>
         <div id="probes"></div>
       </section>
-      <section class="panel" aria-labelledby="policy-heading">
+      <section class="panel" data-router-view="policy" aria-labelledby="policy-heading">
         <div class="section-heading"><div><p class="eyebrow">Context</p><h2 id="policy-heading" tabindex="-1">Policy &amp; affinity</h2></div></div>
         <div id="policy"></div>
       </section>

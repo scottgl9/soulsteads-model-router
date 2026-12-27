@@ -6,7 +6,7 @@ const [origin, phase] = process.argv.slice(2);
 const fixture = JSON.parse(readFileSync(0, "utf8"));
 const modulePath = process.env.SOULSTEADS_PLAYWRIGHT_MODULE;
 const { chromium } = await import(modulePath ? pathToFileURL(modulePath).href : "playwright");
-const browser = await chromium.launch({ executablePath: process.env.SOULSTEADS_CHROMIUM });
+const browser = await chromium.launch({ executablePath: process.env.SOULSTEADS_CHROMIUM, chromiumSandbox: process.env.SOULSTEADS_CHROMIUM_SANDBOX === "1" });
 const path = `${origin}/dashboard/setup/endpoints`;
 const discovery = `${path}/discover`;
 const endpoint = fixture.endpoint;
@@ -23,6 +23,17 @@ try {
   await page.getByLabel("Password", { exact: true }).fill(fixture.password);
   await page.getByRole("button", { name: phase === "save" ? "Create account" : "Sign in", exact: true }).click();
 
+  const nav = page.getByRole("navigation", {name:"Dashboard sections"});
+  async function chooseSection(name) {
+    const link = nav.getByRole("link", {name,exact:true});
+    if(!await link.isVisible())await page.getByRole("button",{name:"Sections",exact:true}).click();
+    const hash = await link.getAttribute("href");
+    await link.click();
+    await page.waitForFunction(hash=>location.hash===hash && document.querySelector("#operator-nav a[aria-current='location']")?.hash===hash, hash);
+    // The menu closes after choosing a section. Assert the same link's
+    // selected state by its fragment even when it is no longer visible.
+    return page.locator('#operator-nav a[href=' + JSON.stringify(hash) + ']');
+  }
   const panel = page.getByRole("region", { name: "Model endpoints" });
   const button = name => panel.getByRole("button", { name, exact: true });
   const model = panel.getByRole("combobox", { name: /^(Live model|Listed model candidate)$/ });
@@ -32,10 +43,11 @@ try {
   const checkStatus = panel.locator("#first-endpoint-discovery-status");
   const remove = button(`Remove ${endpoint.alias}`);
   if (phase === "save") {
+    // Empty first run opens the endpoint setup directly; the same section
+    // can also be reached deliberately through the compact navigation.
     await panel.getByText(/Local discovery checks/).waitFor();
-    const link = page.getByRole("navigation", { name: "Dashboard sections" }).getByRole("link", { name: "Model endpoints", exact: true });
+    const link = await chooseSection("Model endpoints");
     assert.equal(await link.count(), 1, "endpoint setup needs a sidebar destination");
-    await link.click();
     await page.waitForFunction(() => location.hash === "#first-endpoint-heading"
       && document.querySelector('#operator-nav [aria-current="location"]')?.hash === location.hash);
     assert.equal(await link.getAttribute("aria-current"), "location");
@@ -183,10 +195,12 @@ try {
   } else {
     assert.equal(phase, "active");
     await page.getByText("Connected", { exact: true }).waitFor();
+    await chooseSection("Model endpoints");
     await page.getByText(endpoint.alias, { exact: true }).first().waitFor();
     await remove.waitFor();
     await panel.getByText(/match the running configuration/i).waitFor();
     assert.equal(await panel.getByText(/restart required/i).count(), 0);
+    await chooseSection("Request telemetry");
     const search = page.getByRole("searchbox", { name: "Search recent events" });
     const telemetry = page.getByRole("region", { name: "Live request telemetry" });
     await search.fill("no-such-request-fixture");

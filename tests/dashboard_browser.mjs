@@ -11,9 +11,17 @@ const { chromium } = await import(playwrightModule ? pathToFileURL(playwrightMod
 const chromiumPath = process.env.SOULSTEADS_CHROMIUM;
 const profileRoot = await mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), "dashboard-chromium-"));
 const seen = [];
+async function showAllPanels(page) {
+  const nav = page.getByRole("navigation", {name:"Dashboard sections"});
+  const all = nav.getByRole("link", {name:"All panels", exact:true});
+  if (!await all.isVisible()) await page.getByRole("button", {name:"Sections", exact:true}).click();
+  await all.click();
+  await page.waitForFunction(() => location.hash === "#all-heading"
+    && document.querySelector("#operator-nav a[aria-current]")?.hash === location.hash);
+}
 let context;
 try {
-  context = await chromium.launchPersistentContext(profileRoot, { executablePath: chromiumPath, headless: true });
+  context = await chromium.launchPersistentContext(profileRoot, { executablePath: chromiumPath, headless: true, chromiumSandbox: process.env.SOULSTEADS_CHROMIUM_SANDBOX === "1" });
   const offline = await context.newPage();
   await offline.route(`${base}/assets/dashboard.js`, (route) => route.abort());
   await offline.goto(`${base}/dashboard`);
@@ -31,9 +39,9 @@ try {
   await live.getByRole("button", { name: "Connect", exact: true }).waitFor();
   const nav = live.getByRole("navigation", { name: "Dashboard sections" });
   assert.deepEqual((await nav.getByRole("link").allTextContents()).map((text) => text.trim()), [
-    "Overview", "Routes", "Routing policies", "Model aliases", "Recent probes", "Request telemetry", "Policy & affinity",
+    "Overview", "Routes", "Routing policies", "Model aliases", "Recent probes", "Request telemetry", "Policy & affinity", "All panels",
   ]);
-  assert.equal(await nav.locator('svg[aria-hidden="true"]').count(), 6);
+  assert.equal(await nav.locator('a:not([hidden]) svg[aria-hidden="true"]').count(), 8);
   const navBounds = await nav.boundingBox();
   assert.ok(navBounds.x + navBounds.width < (await live.locator("main").boundingBox()).x);
   const overviewLink = nav.getByRole("link", { name: "Overview", exact: true });
@@ -41,11 +49,17 @@ try {
   assert.equal(await overviewLink.getAttribute("aria-current"), "location");
   await aliasesLink.press("Enter");
   await live.waitForFunction(() => document.querySelector("#operator-nav a[aria-current]")?.hash === "#alias-heading");
+  assert.ok(await live.locator("#alias-heading").isVisible());
+  assert.equal(await live.locator("#routes-heading").isVisible(), false);
+  assert.equal(await live.locator("#alias-heading").evaluate(el => el === document.activeElement), true);
   await live.goBack();
   await live.waitForFunction(() => document.querySelector("#operator-nav a[aria-current]")?.hash === "#overview-heading");
   await live.locator("#operator-key").fill(operatorKey);
   await live.locator("#connect-button").click();
   await assertStatus(live, "Connected");
+  // Existing multi-panel assertions remain in the actual one-page
+  // reference view, while the default is the focused overview.
+  await showAllPanels(live);
   const livePolicy = live.locator(".routing-policy").filter({has: live.getByRole("heading", {name: "smart-chat", exact: true})});
   await livePolicy.getByText("Detailed selection order", {exact: true}).click();
   const selectionMap = live.getByRole("list", { name: "Selection order for smart-chat" });
@@ -241,6 +255,7 @@ try {
   await page.locator("#operator-key").fill(operatorKey);
   await page.locator("#connect-button").click();
   await assertStatus(page, "Connected");
+  await showAllPanels(page);
   assert.match(await page.locator("#route-result-count").innerText(), /7 routes/);
   assert.match(await page.locator("#summary").innerText(), /Eligible now/);
   assert.match(await page.locator("#alias-catalog").innerText(), /fixture-catalog-alias[\s\S]*Context limit[\s\S]*4,096[\s\S]*beta-full[\s\S]*Fallback only/);

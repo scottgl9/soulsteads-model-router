@@ -41,6 +41,10 @@ try {
   await page.getByRole("button", { name: "Create account" }).click();
   await page.getByRole("heading", { name: "Operator session" }).waitFor();
   await page.getByText("Connected", { exact: true }).waitFor();
+  const allPanels = page.getByRole("navigation", {name:"Dashboard sections"}).getByRole("link",{name:"All panels",exact:true});
+  if(!await allPanels.isVisible()) await page.getByRole("button",{name:"Sections",exact:true}).click();
+  await allPanels.click();
+  await page.waitForFunction(()=>location.hash==="#all-heading");
   assert.equal(await page.getByLabel("Bearer key").isVisible(), false);
   const session = (await context.cookies()).find((cookie) => cookie.name === "soulsteads_router_dashboard");
   assert.ok(session?.httpOnly && session.sameSite === "Strict" && session.path === "/dashboard");

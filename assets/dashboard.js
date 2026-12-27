@@ -27,14 +27,107 @@
   const draftMount = byId("routing-draft");
   const newDraft = byId("new-routing-draft");
   const navigation = [...byId("operator-nav").querySelectorAll("a[href]")];
+  const viewPanels = [...document.querySelectorAll("[data-router-view]")];
+  const toggle = byId("section-toggle");
+  const sidebar = document.querySelector(".sidebar");
+  const compactNavigation = window.matchMedia("(max-width: 979px)");
+  const routeSnapshot = byId("overview-route-list");
+  let activeView = navigation[0];
 
-  function syncNavigation() {
-    const active = navigation.find((link) => !link.hidden && link.hash === location.hash) ?? navigation[0];
+  function setMenuOpen(open, restoreFocus = false) {
+    sidebar.classList.toggle("nav-open", open);
+    toggle.setAttribute("aria-expanded", String(open));
+    if (restoreFocus && compactNavigation.matches) toggle.focus();
+  }
+
+  function syncNavigation(focusHeading = false) {
+    // The skip link is not a section switch. All other recognized section
+    // anchors retain ordinary browser history and deep links.
+    const active = location.hash === "#router-content" ? activeView :
+      navigation.find(link => !link.hidden && link.hash === location.hash) ?? navigation[0];
+    activeView = active;
+    const view = active.dataset.view;
+    document.body.dataset.routerActive = view;
+    byId("current-view-label").textContent = active.textContent.trim();
     for (const link of navigation) {
       if (link === active) link.setAttribute("aria-current", "location");
       else link.removeAttribute("aria-current");
     }
+    for (const panel of viewPanels) {
+      const views = panel.dataset.routerView.split(" ");
+      // The all-panels heading is only used in its own view. All previously
+      // available content remains rendered in the one-page reference view;
+      // server-controlled hidden/disabled flags are never changed here.
+      const visible = views.includes(view) || (view === "all" && !views.includes("all"));
+      panel.toggleAttribute("data-view-hidden", !visible);
+    }
+    setMenuOpen(false);
+    if (focusHeading && location.hash !== "#router-content") {
+      const heading = byId(active.hash.slice(1));
+      if (heading) {
+        heading.focus({preventScroll: true});
+        heading.scrollIntoView({block: "start"});
+      }
+    }
   }
+
+  function selectView(hash, replace = false, focusHeading = true) {
+    if (!navigation.some(link => !link.hidden && link.hash === hash)) return;
+    if (location.hash !== hash) {
+      if (replace) history.replaceState(null, "", hash);
+      else history.pushState(null, "", hash);
+    }
+    syncNavigation(focusHeading);
+  }
+
+  // Keep native anchors usable without JavaScript and for modifier-assisted
+  // opening in a new tab. With scripting, reveal the view before focusing it.
+  document.addEventListener("click", event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+        !(event.target instanceof Element)) return;
+    const link = event.target.closest('a[href^="#"]');
+    if (!link || !navigation.some(item => !item.hidden && item.hash === link.hash)) return;
+    event.preventDefault();
+    selectView(link.hash);
+  });
+  toggle.addEventListener("click", () => setMenuOpen(toggle.getAttribute("aria-expanded") !== "true"));
+  sidebar.addEventListener("keydown", event => {
+    if (event.key === "Escape" && toggle.getAttribute("aria-expanded") === "true") {
+      event.preventDefault();
+      setMenuOpen(false, true);
+    }
+  });
+  // A breakpoint can make the focused navigation control display:none
+  // before the media-query change callback runs. Remember only actual
+  // navigation focus, not the last selected view or an unrelated editor.
+  let navigationFocus = null;
+  const isNavigationControl = node => node === toggle || navigation.includes(node);
+  const isVisibleControl = node => node && node.getClientRects().length > 0;
+  document.addEventListener("focusin", event => {
+    if (isNavigationControl(event.target)) navigationFocus = event.target;
+    else navigationFocus = null;
+  });
+  document.addEventListener("focusout", event => {
+    if (event.target === navigationFocus &&
+        (event.relatedTarget || isVisibleControl(event.target))) navigationFocus = null;
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!(event.target instanceof Element) ||
+        !isNavigationControl(event.target.closest("a, button"))) navigationFocus = null;
+  });
+  compactNavigation.addEventListener("change", () => {
+    const focused = document.activeElement;
+    const previous = isNavigationControl(focused) ? focused :
+      focused === document.body ? navigationFocus : null;
+    setMenuOpen(false);
+    // A link in a collapsed compact menu or a now-hidden compact toggle
+    // needs a visible keyboard destination. Leave visible focus alone.
+    if (!document.hasFocus() || !previous || isVisibleControl(previous)) return;
+    const next = compactNavigation.matches ? toggle : activeView;
+    if (isVisibleControl(next)) next.focus({preventScroll: true});
+  });
+  document.body.setAttribute("data-navigation-ready", "");
+  toggle.hidden = false;
 
   let bearerKey = null;
   let generation = 0;
@@ -116,6 +209,7 @@
     closeRoutingDraft();
     newDraft.hidden = true;
     empty(summary, "No router status loaded."); empty(byId("realtime-telemetry"), "No telemetry loaded.");
+    empty(routeSnapshot, "Load router status to see routes.");
     empty(routesNode, "No route data loaded.");
     empty(probesNode, "No probe data loaded.");
     empty(policyNode, "No policy context loaded.");
@@ -131,8 +225,8 @@
     setNotice(message || "Enter an operator bearer key to load status.");
   }
 
-  function stat(label, amount) {
-    const card = element("article", undefined, "stat");
+  function stat(label, amount, tone = "") {
+    const card = element("article", undefined, `stat${tone ? ` stat-${tone}` : ""}`);
     card.append(element("span", label, "stat-label"));
     card.append(element("strong", amount, "stat-value"));
     return card;
@@ -182,15 +276,47 @@
     const hasRoutes = data.routes && typeof data.routes === "object" && !Array.isArray(data.routes);
     const routes = hasRoutes ? Object.values(data.routes) : [];
     const eligibility = routes.map(routeEligibility);
+    const count = state => hasRoutes ? number(eligibility.filter(item => item === state).length) : "Unavailable";
+    const group = (label, cards) => {
+      const block = element("div", undefined, "summary-group");
+      block.append(element("h3", label, "summary-label"));
+      const grid = element("div", undefined, "summary-cards");
+      grid.append(...cards);
+      block.append(grid);
+      return block;
+    };
     summary.append(
-      stat("Requests total", number(data.requests_total)),
-      stat("Rejected total", number(data.rejects_total)),
-      stat("Upstream errors", number(data.upstream_errors_total)),
-      stat("Reported routes", hasRoutes ? number(routes.length) : "Unavailable"),
-      stat("Eligible now", hasRoutes ? number(eligibility.filter((state) => state === "eligible").length) : "Unavailable"),
-      stat("At capacity", hasRoutes ? number(eligibility.filter((state) => state === "full").length) : "Unavailable"),
-      stat("Needs attention", hasRoutes ? number(eligibility.filter((state) => state !== "eligible").length) : "Unavailable"),
+      group("Route availability", [
+        stat("Reported routes", hasRoutes ? number(routes.length) : "Unavailable"),
+        stat("Eligible now", count("eligible"), eligibility.includes("eligible") ? "good" : ""),
+        stat("At capacity", count("full"), eligibility.includes("full") ? "attention" : ""),
+        stat("Needs attention", hasRoutes ? number(eligibility.filter(state => state !== "eligible").length) : "Unavailable",
+          eligibility.some(state => state !== "eligible") ? "attention" : ""),
+      ]),
+      group("Request activity", [
+        stat("Requests total", number(data.requests_total)),
+        stat("Rejected total", number(data.rejects_total), data.rejects_total > 0 ? "attention" : ""),
+        stat("Upstream errors", number(data.upstream_errors_total), data.upstream_errors_total > 0 ? "attention" : ""),
+      ]),
     );
+    clear(routeSnapshot);
+    if (!hasRoutes) return empty(routeSnapshot, "Route status unavailable.");
+    const entries = Object.entries(data.routes);
+    if (!entries.length) return empty(routeSnapshot, "No routes configured yet.");
+    const order = ["unavailable", "full", "unknown", "disabled", "eligible"];
+    entries.sort(([a, left], [b, right]) =>
+      order.indexOf(routeEligibility(left)) - order.indexOf(routeEligibility(right)) || a.localeCompare(b));
+    const list = element("ul", undefined, "overview-route-items");
+    for (const [name, route] of entries.slice(0, 5)) {
+      const state = routeEligibility(route);
+      const row = element("li", undefined, "overview-route-item");
+      const detail = element("div", undefined, "overview-route-name");
+      detail.append(element("strong", name), element("small", configuredText(route?.model) || "Model unavailable"));
+      row.append(detail, element("span", eligibilityLabel(state), `badge ${state}`));
+      list.append(row);
+    }
+    routeSnapshot.append(list);
+    if (entries.length > 5) routeSnapshot.append(element("p", `Showing 5 of ${number(entries.length)} routes.`, "section-note"));
   }
 
   function routeEligibility(route) {
@@ -1813,7 +1939,8 @@
     const path = "/dashboard/setup/endpoints";
     const options = { credentials: "same-origin", cache: "no-store", redirect: "error" };
     const restart = "Restart Router to apply the saved configuration.";
-    let phase = null, snapshot = null, needsReview = false, localUrl = "", suggestion = "";
+    let phase = null, snapshot = null, needsReview = false, localUrl = "", suggestion = "", initialRead = true;
+    const steps = [...panel.querySelectorAll("[data-endpoint-step]")];
     const laneDraft = { local: "1", openai: "4" };
     const openai = () => provider.value === "openai";
 
@@ -1826,6 +1953,11 @@
       probe.disabled = phase !== null || !model.value;
       refresh.disabled = phase !== null;
       for (const remove of list.querySelectorAll("button")) remove.disabled = !snapshot?.can_save || needsReview || phase !== null;
+      const step = phase === "write" ? "save" : modelFields.hidden ? "connect" : model.value ? "save" : "model";
+      for (const item of steps) {
+        if (item.dataset.endpointStep === step) item.setAttribute("aria-current", "step");
+        else item.removeAttribute("aria-current");
+      }
     }
 
     function placeholder(label) {
@@ -1896,10 +2028,13 @@
       if (typeof result.can_save !== "boolean" || !Array.isArray(result.endpoints)) throw new Error("Invalid endpoint list");
       snapshot = result;
       form.hidden = !result.can_save;
+      activation.dataset.state = !result.can_save ? "readonly" : result.pending_restart === true ? "pending" : result.pending_restart === false ? "saved" : "unknown";
       activation.textContent = !result.can_save
         ? "This config is no longer managed by endpoint setup. Review config.yaml; this form will not overwrite it."
         : result.pending_restart === true ? `Restart required. ${restart}`
-          : result.pending_restart === false ? "Saved endpoints match the running configuration. See Routes for current health."
+          : result.pending_restart === false ? result.endpoints.length === 0
+            ? "No changes to activate yet."
+            : "Saved endpoints match the running configuration. See Routes for current health."
             : "Could not compare saved endpoints with the running configuration.";
       list.replaceChildren();
       for (const endpoint of result.endpoints) {
@@ -1926,14 +2061,20 @@
       phase = "read"; syncControls();
       message.textContent = "Checking saved endpoints…";
       try {
-        await readConfig();
+        const result = await readConfig();
         needsReview = false;
         message.textContent = "";
+        // An empty first run deserves a direct path to the endpoint wizard.
+        // Never replace an explicit bookmark or a view the operator chose meanwhile.
+        if (initialRead && !location.hash && result.can_save && result.endpoints.length === 0) {
+          selectView("#first-endpoint-heading", true, false);
+        }
       } catch {
         snapshot = null;
         activation.textContent = "Saved configuration unavailable.";
+        activation.dataset.state = "unknown";
         message.textContent = "Could not check saved endpoints. Select Refresh endpoints to try again.";
-      } finally { phase = null; syncControls(); }
+      } finally { initialRead = false; phase = null; syncControls(); }
     }
 
     async function runDiscovery(isProbe) {
@@ -2036,12 +2177,14 @@
       } catch {
         snapshot = null;
         activation.textContent = "Saved configuration unavailable.";
+        activation.dataset.state = "unknown";
         message.textContent = refusal || (confirmed
           ? `Endpoint ${adding ? "saved" : "removed"}, but the list could not refresh. Select Refresh endpoints before making another change.`
           : `Could not confirm the ${label}. Select Refresh endpoints to check before trying again.`);
       } finally {
         phase = null; syncControls();
-        message.focus();
+        // Do not steal focus if the operator switched to a different view.
+        if (!panel.hasAttribute("data-view-hidden")) message.focus();
       }
     }
 
@@ -2063,6 +2206,7 @@
     refresh.addEventListener("click", () => void reloadEndpoints());
     panel.hidden = false;
     navigation.find(link => link.hash === "#first-endpoint-heading").hidden = false;
+    byId("overview-endpoint-link").hidden = false;
     document.querySelector(".masthead .subtitle").textContent = "Operator dashboard · endpoint setup enabled";
     syncNavigation();
     syncProvider();
@@ -2122,7 +2266,7 @@
   keyInput.disabled = false;
   byId("connect-button").disabled = false;
   window.addEventListener("pagehide", () => signOut());
-  window.addEventListener("hashchange", syncNavigation);
+  window.addEventListener("hashchange", () => syncNavigation(true));
   syncNavigation();
   if (sessionMode) {
     byId("access-heading").textContent = "Operator session";
