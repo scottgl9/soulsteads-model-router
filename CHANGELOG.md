@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.5.0 (prerelease)
+
+Changes since [`v0.4.0`](https://github.com/soulsteads/soulsteads-model-router/releases/tag/v0.4.0).
+
+This GitHub prerelease is for testing native binaries before a stable rollout.
+The stable installer and package catalog remain pinned to v0.4.0.
+
+### Set up and manage the router
+
+- Start with an empty endpoint catalog. Use guided browser onboarding or the
+  local setup CLI to initialize a private configuration and connect a model
+  server. Discover available models, select the model, supply its context
+  limit when needed, and validate the endpoint before activation. See
+  [Connect your first model server](docs/FIRST-RUN.md).
+- Configure endpoints, aliases, advanced runtime settings, and routing rules
+  from the operator dashboard. Inspect the effective routing flow, validate
+  a staged draft and review changes before applying them. Manually edited
+  routing YAML remains supported.
+- Improve account enrollment, key and password sign-in guidance, and the
+  optional Agent Manager one-time dashboard launch over its private local
+  socket. Existing access grants remain explicit; an operator screen does
+  not grant workloads access to an upstream.
+
+### Routing, capacity, and visibility
+
+- Add a configurable generated `auto` alias for registered local endpoints,
+  lane-aware selection and bounded fallback. Cloud endpoints are excluded
+  from generated auto routing. OpenAI cloud endpoint registration is an
+  explicit operator action; each client still needs its own cloud and
+  concrete route grants. No automatic escalation to a paid provider.
+- For direct requests to the generated `auto` alias, prefer a compatible,
+  serving endpoint already associated with the session or agent when its
+  physical permit is free. If unavailable, immediately consider other
+  eligible routes. Explicit aliases, model policies, strict pins and grants
+  keep their existing behavior. Separate capacity exhaustion from the absence
+  of a compatible serving route; refused requests do not create or refresh
+  an affinity lease.
+- Queue briefly when capacity is unavailable, with fairness jitter, bounded
+  deadlines, and strict expiry. Improve readiness and capability checks,
+  loop detection, streaming tool-call handling, and fallback-storm protection.
+- Show live request and endpoint status in the dashboard, including native
+  backend telemetry and sampling limits. Add optional OpenTelemetry export
+  and graceful shutdown behavior. Observed status is not evidence of model
+  quality, completed work, or a reserved slot.
+
+### Upgrade and testing
+
+- Adopt the common Soulsteads layout for new user-service installations:
+  `~/.soulsteads/router/config.yaml` and executables under
+  `~/.soulsteads/bin/`. Linux system-service configuration defaults to
+  `/etc/soulsteads/router/config.yaml`. Explicit policy paths remain supported.
+  The new default does not automatically migrate an existing configuration.
+  Stop the old service before replacement, back up its private configuration,
+  credentials and state, and keep existing files and ownership intact. The
+  Debian package does not provision a policy or start a service.
+- Use the exact prerelease archives for Linux x86-64 and ARM64, macOS Intel
+  and Apple Silicon, or Debian packages for amd64 and arm64. Verify the
+  release's `SHA256SUMS` before unpacking. The release workflow qualifies the
+  unpacked executable, first endpoint setup and native package contents;
+  platform results are separate from source-level tests. The publication
+  verifier requires the exact expected GitHub release channel, tag and six
+  payload digests plus checksum manifest, for stable and prerelease alike.
+- This is not qualification of every real upstream, provider account,
+  deployment topology, or model's behavior. Validate a controlled local
+  inference request and your required client workflow before switching
+  production traffic. No new production multiuser storage contract is included.
+
 ## 0.4.0
 
 Changes since [`v0.3.0`](https://github.com/soulsteads/soulsteads-model-router/releases/tag/v0.3.0).

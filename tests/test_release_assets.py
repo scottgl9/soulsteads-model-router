@@ -77,12 +77,14 @@ class ReleaseAssets(unittest.TestCase):
         ]
         return assets, (self.payload / "SHA256SUMS").read_bytes()
 
-    def verify(self, assets, manifest, target=COMMIT):
-        release = {"id": 42, "tag_name": TAG, "draft": False, "prerelease": False, "immutable": True}
+    def verify(self, assets, manifest, target=COMMIT, *, prerelease=False,
+               expected_prerelease=False, draft=False):
+        release = {"id": 42, "tag_name": TAG, "draft": draft, "prerelease": prerelease, "immutable": True}
         ref = f"refs/tags/{TAG}"
         with patch.dict(exports["verify_published"].__globals__, {"get_json": lambda path: assets if "/assets?" in path else release}):
             with patch("subprocess.check_output", side_effect=[f"{'b'*40}\t{ref}\n{target}\t{ref}^{{}}\n", manifest]) as command:
-                exports["verify_published"](TAG, REPO, "42", COMMIT)
+                exports["verify_published"](TAG, REPO, "42", COMMIT,
+                                            expected_prerelease=expected_prerelease)
         self.assertEqual([call.args[0][0] for call in command.call_args_list], ["git", "curl"])
 
     def test_accepts_only_existing_exact_bytes_and_tag(self):
@@ -92,6 +94,46 @@ class ReleaseAssets(unittest.TestCase):
             self.verify(assets, manifest, target="c"*40)
         with self.assertRaisesRegex(ValueError, "checksum manifest bytes"):
             self.verify(assets, manifest+b"\n")
+
+    def test_exact_prerelease_channel_and_draft_refusal(self):
+        assets, manifest = self.release_fixtures()
+        self.verify(assets, manifest, prerelease=True, expected_prerelease=True)
+        for actual, expected in [(True, False), (False, True), ("true", True)]:
+            with self.subTest(actual=actual, expected=expected):
+                with self.assertRaisesRegex(ValueError, "published release/channel"):
+                    self.verify(assets, manifest, prerelease=actual,
+                                expected_prerelease=expected)
+        with self.assertRaisesRegex(ValueError, "published release/channel"):
+            self.verify(assets, manifest, prerelease=True,
+                        expected_prerelease=True, draft=True)
+        with self.assertRaisesRegex(ValueError, "must be a boolean"):
+            self.verify(assets, manifest, prerelease=True, expected_prerelease="true")
+        with self.assertRaisesRegex(ValueError, "peel"):
+            self.verify(assets, manifest, target="c"*40, prerelease=True,
+                        expected_prerelease=True)
+        asset = next(item for item in assets if item["name"] != "SHA256SUMS")
+        asset["digest"] = "sha256:" + "f"*64
+        with self.assertRaisesRegex(ValueError, "must cover"):
+            self.verify(assets, manifest, prerelease=True, expected_prerelease=True)
+
+    def test_versioned_prerelease_asset_names_match_native_contract(self):
+        self.assertEqual(exports["expected_names"]("v0.5.0"), [
+            "soulsteads-model-router-linux-aarch64.tar.gz",
+            "soulsteads-model-router-linux-x86_64.tar.gz",
+            "soulsteads-model-router-v0.5.0-macos-arm64.tar.gz",
+            "soulsteads-model-router-v0.5.0-macos-x86_64.tar.gz",
+            "soulsteads-model-router_0.5.0-1_amd64.deb",
+            "soulsteads-model-router_0.5.0-1_arm64.deb",
+        ])
+
+    def test_explicit_channel_argument_is_validated(self):
+        for value in ("", "yes", "1", "TRUE"):
+            result = subprocess.run(
+                ["python3", "-B", str(SCRIPT), "verify-published", TAG, REPO,
+                 "42", COMMIT, "--expected-prerelease", value],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("invalid choice", result.stderr)
 
     def test_no_missing_extra_or_inconsistent_payloads(self):
         assets, manifest = self.release_fixtures()
@@ -147,6 +189,8 @@ assert stat.S_IMODE((root / "smoke.key").stat().st_mode) == 0o600
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("release upload", workflow)
         self.assertIn("verify-published", workflow)
+        self.assertIn("EXPECTED_PRERELEASE: ${{ github.event.release.prerelease }}", workflow)
+        self.assertIn('--expected-prerelease "$EXPECTED_PRERELEASE"', workflow)
         self.assertIn('tests/first_endpoint_setup.py "$binary"', workflow)
         self.assertIn("\"$binary\" setup --help | grep -F 'setup init [DIR]'", workflow)
         self.assertIn("\"$installed\" setup --help | grep -F 'setup init [DIR]'", workflow)

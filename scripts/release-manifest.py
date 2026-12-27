@@ -76,15 +76,18 @@ def get_json(path):
     return json.loads(subprocess.check_output(["gh", "api", path], timeout=30))
 
 
-def verify_published(tag, repo, release_id, commit):
+def verify_published(tag, repo, release_id, commit, *, expected_prerelease=False):
+    if type(expected_prerelease) is not bool:
+        raise ValueError("Expected release channel must be a boolean.")
     if (not re.fullmatch(r"[0-9]+", release_id)
             or not re.fullmatch(r"[a-f0-9]{40}", commit)
             or not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repo)):
         raise ValueError("Invalid release identity.")
     release = get_json(f"repos/{repo}/releases/{release_id}")
     if (str(release["id"]) != release_id or release["tag_name"] != tag
-            or release["draft"] or release["prerelease"]):
-        raise ValueError("The event does not identify the exact stable release.")
+            or release["draft"] is not False
+            or release["prerelease"] is not expected_prerelease):
+        raise ValueError("The event does not identify the exact published release/channel.")
     ref = f"refs/tags/{tag}"
     published = subprocess.check_output(
         ["git", "ls-remote", f"https://github.com/{repo}.git", ref, ref+"^{}"],
@@ -135,16 +138,19 @@ def main():
     verify.add_argument("repo")
     verify.add_argument("release_id")
     verify.add_argument("commit")
+    verify.add_argument("--expected-prerelease", choices=("true", "false"), default="false",
+                        help="Match the GitHub publication event channel (default: stable).")
     args = parser.parse_args()
     if args.command == "archive":
         pack(args.bundle, args.output, args.epoch)
         return
     if not SEMVER.fullmatch(args.tag):
-        parser.error("a stable version tag is required")
+        parser.error("a numeric version tag is required")
     if args.command == "checksums":
         generate_checksums(args.tag, args.directory, args.platform)
     else:
-        verify_published(args.tag, args.repo, args.release_id, args.commit)
+        verify_published(args.tag, args.repo, args.release_id, args.commit,
+                         expected_prerelease=args.expected_prerelease == "true")
 
 
 if __name__ == "__main__":
