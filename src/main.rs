@@ -745,6 +745,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => {}
         }
     }
+    if let [command, flag] = args.as_slice()
+        && command == "status"
+        && matches!(flag.as_str(), "--help" | "-h")
+    {
+        println!("Usage: soulsteads-router status [CONFIG.yaml] [--json]\nShow live endpoint health, available capacity and traffic. Defaults to the local user configuration.\n  --json   Print a machine-readable snapshot.");
+        return Ok(());
+    }
     if args.first().is_some_and(|arg| arg == "service") {
         return service::run(&args[1..]);
     }

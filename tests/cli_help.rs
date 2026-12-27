@@ -17,3 +17,13 @@ fn short_help_flag_matches_long_help() {
     assert!(short.stderr.is_empty(), "unexpected stderr: {short:?}");
     assert!(String::from_utf8_lossy(&short.stdout).contains("Usage:"));
 }
+
+#[test]
+fn status_help_never_treats_the_flag_as_a_configuration_file() {
+    for flag in ["-h", "--help"] {
+        let output = run(&["status", flag]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("status [CONFIG.yaml] [--json]"));
+    }
+}
