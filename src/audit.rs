@@ -1,13 +1,15 @@
 use crate::{Runtime, audit_identity, audit_sink};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::BTreeMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
+
+mod repetition;
 
 pub(crate) const BUCKETS: [u64; 17] = [
     1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000, 300000, 900000,
@@ -208,14 +210,9 @@ pub(crate) struct RequestAudit {
     requested_alias: Option<String>,
     policy_reason: Option<&'static str>,
     selected: Option<RouteSelection>,
-    /// Hashes of the last 8 output words, as a ring indexed by `words_seen`.
-    tail: [u64; 8],
-    words_seen: u64,
-    shingles: HashMap<u64, u16>,
-    repetition_reported: bool,
+    repetition: repetition::Repetition,
     /// Fingerprint of the request input, so identical prompts count once.
     input_fingerprint: Option<u64>,
-    loop_shingles: HashSet<u64>,
 }
 
 struct RouteSelection {
@@ -344,12 +341,8 @@ pub(crate) fn context(
         requested_alias: None,
         policy_reason: None,
         selected: None,
-        tail: [0; 8],
-        words_seen: 0,
-        shingles: HashMap::new(),
-        repetition_reported: false,
+        repetition: repetition::Repetition::default(),
         input_fingerprint: None,
-        loop_shingles: HashSet::new(),
     }))
 }
 fn current(update: impl FnOnce(&mut RequestAudit)) {
@@ -551,43 +544,6 @@ impl Drop for Attempt<'_> {
         self.finish("cancelled", None);
     }
 }
-/// Distinct sampled 8-word windows shared with other prompts before a request
-/// counts as looping. Windows are sampled one in `SHINGLE_SAMPLE`, so six
-/// samples are about 24 windows (roughly 31 consecutive words), which keeps a
-/// stock opening line from counting.
-const LOOP_SHINGLES: usize = 6;
-const SHINGLE_SAMPLE: u64 = 4;
-
-fn output_text(value: &Value) -> Option<&str> {
-    if let Some(text) = value.get("delta").and_then(Value::as_str) {
-        return Some(text);
-    }
-    value.get("choices")?.as_array()?.iter().find_map(|choice| {
-        let delta = choice.get("delta")?;
-        delta
-            .get("content")
-            .and_then(Value::as_str)
-            .or_else(|| delta.get("reasoning_content").and_then(Value::as_str))
-            .or_else(|| delta.get("reasoning").and_then(Value::as_str))
-    })
-}
-
-/// Case-folded hash of a word without its surrounding punctuation, computed
-/// without allocating. `None` when nothing alphanumeric remains.
-fn word_hash(word: &str) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut any = false;
-    for c in word
-        .trim_matches(|c: char| !c.is_alphanumeric())
-        .chars()
-        .flat_map(char::to_lowercase)
-    {
-        c.hash(&mut hasher);
-        any = true;
-    }
-    any.then(|| hasher.finish())
-}
 
 fn hash_input(value: &Value, hasher: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
@@ -624,58 +580,44 @@ pub(crate) fn input_fingerprint(request: &Value) {
 }
 
 pub(crate) fn observe(value: &Value, output_kind: Option<&'static str>) {
+    observe_frame(value, output_kind, OutputShape::Other);
+}
+
+/// The validated transport contract selects the text source, never the payload
+/// shape: providers can include fields from another protocol as extensions.
+pub(crate) enum OutputShape {
+    ChatMessage,
+    ChatDelta,
+    ResponsesSnapshot,
+    ResponsesEvent,
+    Other,
+}
+
+pub(crate) fn observe_frame(value: &Value, output_kind: Option<&'static str>, shape: OutputShape) {
     current(|request| {
-        if let Some(text) = output_text(value) {
-            let mut sampled: Vec<u64> = Vec::new();
-            for word in text.split_whitespace() {
-                let Some(hash) = word_hash(word) else {
-                    continue;
-                };
-                request.tail[(request.words_seen % 8) as usize] = hash;
-                request.words_seen += 1;
-                if request.words_seen < 8 {
-                    continue;
-                }
-                use std::hash::{Hash, Hasher};
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                for offset in 0..8 {
-                    request.tail[((request.words_seen + offset) % 8) as usize].hash(&mut hasher);
-                }
-                let shingle = hasher.finish();
-                let count = request.shingles.entry(shingle).or_insert(0);
-                *count = count.saturating_add(1);
-                if *count >= 3 && !request.repetition_reported {
-                    request.repetition_reported = true;
-                    telemetry(
-                        request,
-                        "repetition_detected",
-                        "same 8-word sequence repeated at least 3 times",
-                    );
-                }
-                if shingle.is_multiple_of(SHINGLE_SAMPLE)
-                    && request.loop_shingles.len() < LOOP_SHINGLES
-                {
-                    sampled.push(shingle);
-                }
+        let prompt = request.input_fingerprint;
+        let (repeated, looped) = match shape {
+            OutputShape::ChatMessage => request.repetition.observe_chat(value, prompt, false),
+            OutputShape::ChatDelta => request.repetition.observe_chat(value, prompt, true),
+            OutputShape::ResponsesSnapshot => request.repetition.observe_responses(value, prompt),
+            OutputShape::ResponsesEvent => {
+                request.repetition.observe_responses_frame(value, prompt)
             }
-            if request.shingles.len() > 4096 {
-                request.shingles.clear();
-            }
-            // One lock acquisition per output chunk, and none at all for
-            // requests without a prompt fingerprint or after reporting.
-            if let Some(fingerprint) = request.input_fingerprint.filter(|_| !sampled.is_empty()) {
-                for shared in crate::realtime_telemetry::observe_shingles(fingerprint, &sampled) {
-                    if request.loop_shingles.insert(shared)
-                        && request.loop_shingles.len() == LOOP_SHINGLES
-                    {
-                        telemetry(
-                            request,
-                            "agent_loop_detected",
-                            "long output passage shared by at least 3 different prompts within 5 minutes",
-                        );
-                    }
-                }
-            }
+            OutputShape::Other => (false, false),
+        };
+        if repeated {
+            telemetry(
+                request,
+                "repetition_detected",
+                "same 8-word sequence repeated at least 3 times",
+            );
+        }
+        if looped {
+            telemetry(
+                request,
+                "agent_loop_detected",
+                "long output passage shared by at least 3 different prompts within 5 minutes",
+            );
         }
         request.usage.merge(Usage::read(value));
         request.reported_model |= value.get("model").is_some()
@@ -1016,6 +958,290 @@ aliases:
 mod loop_detection_tests {
     use super::*;
 
+    const REPEATED: &str = "Alpine, betaine gamma-ray deltaic epsilon zetalin etamine thetans";
+
+    #[test]
+    fn mixed_index_refusal_uses_the_canonical_snapshot() {
+        let mut monitor = repetition::Repetition::default();
+        let text = [REPEATED; 3].join(" ");
+        let (first, rest) = text.split_at(11);
+        assert!(!monitor.observe_responses_frame(&json!({"type":"response.refusal.delta","output_index":0,"content_index":0,"delta":first}), None).0);
+        assert!(
+            !monitor
+                .observe_responses_frame(
+                    &json!({"type":"response.refusal.delta","delta":rest}),
+                    None
+                )
+                .0
+        );
+        assert!(monitor.observe_responses_frame(&json!({"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"refusal","refusal":text}]}]}}), None).0);
+    }
+
+    #[test]
+    fn unvalidated_responses_tail_cannot_supply_repetition_text() {
+        let mut monitor = repetition::Repetition::default();
+        assert!(
+            !monitor
+                .observe_responses_frame(
+                    &json!({"type":"response.completed","response":{"output":[]}}),
+                    None
+                )
+                .0
+        );
+        let text = [REPEATED; 3].join(" ");
+        assert!(!monitor.observe_responses_frame(&json!({"type":"response.done","response":{"output":[{"type":"unsupported_item","content":[{"type":"output_text","text":text}]}]}}), None).0);
+    }
+
+    #[test]
+    fn responses_terminal_snapshot_recovers_unindexed_text_without_double_counting() {
+        for repetitions in [2, 3] {
+            let text = vec![REPEATED; repetitions].join(" ");
+            let output = json!([{"type":"message","content":[{"type":"output_text","text":text}]}]);
+            for indexed in [None, Some(true), Some(false)] {
+                let mut monitor = repetition::Repetition::default();
+                let flagged = if let Some(indexed) = indexed {
+                    let mut flagged = false;
+                    for chunk in [&text[..9], &text[9..]] {
+                        let mut delta = json!({"type":"response.output_text.delta","delta":chunk});
+                        if indexed {
+                            delta["output_index"] = json!(0);
+                            delta["content_index"] = json!(0);
+                        }
+                        flagged |= monitor.observe_responses_frame(&delta, None).0;
+                    }
+                    flagged |= monitor
+                        .observe_responses_frame(
+                            &json!({"type":"response.completed","response":{"output":output}}),
+                            None,
+                        )
+                        .0;
+                    flagged
+                } else {
+                    monitor.observe_responses(&json!({"output":output}), None).0
+                };
+                assert_eq!(flagged, repetitions == 3, "SSE indexed={indexed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn responses_repetition_checks_validated_summaries_not_raw_reasoning() {
+        let text = [REPEATED; 3].join(" ");
+        for streaming in [false, true] {
+            for (malformed, summary) in [(false, false), (true, false), (true, true)] {
+                let mut content = vec![json!({"type":"reasoning_text","text":text})];
+                if malformed {
+                    content.push(json!(42));
+                }
+                let parts = if summary {
+                    vec![json!({"type":"summary_text","text":text})]
+                } else {
+                    vec![]
+                };
+                let snapshot = json!({"model":"fixture", "object":"response", "status":"completed",
+                    "output":[{"type":"reasoning","content":content,"summary":parts}]});
+                assert!(crate::upstream::valid_responses(&snapshot, "fixture", true));
+                let mut monitor = repetition::Repetition::default();
+                let flags = if streaming {
+                    monitor.observe_responses_frame(
+                        &json!({"type":"response.completed","response":snapshot}),
+                        None,
+                    )
+                } else {
+                    monitor.observe_responses(&snapshot, None)
+                };
+                assert_eq!(
+                    flags,
+                    (summary, false),
+                    "streaming={streaming}, malformed={malformed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repetition_uses_only_fields_from_the_validated_format() {
+        let repeated = [REPEATED; 3].join(" ");
+        for (canonical, extension, expected) in
+            [(&repeated[..], "OK", true), ("OK", &repeated[..], false)]
+        {
+            let mut monitor = repetition::Repetition::default();
+            assert_eq!(monitor.observe_responses(&json!({
+                "choices":[{"message":{"content":extension}}],
+                "output":[{"type":"message","content":[{"type":"output_text","text":canonical}]}]
+            }), None).0, expected);
+            let mut monitor = repetition::Repetition::default();
+            assert_eq!(monitor.observe_chat(&json!({
+                "choices":[{"message":{"content":canonical},"delta":{"content":extension}}],
+            }), None, false).0, expected);
+            let mut monitor = repetition::Repetition::default();
+            assert_eq!(monitor.observe_chat(&json!({
+                "choices":[{"message":{"content":extension},"delta":{"content":canonical},"finish_reason":"stop"}],
+            }), None, true).0, expected);
+        }
+    }
+
+    #[test]
+    fn distinct_prompts_share_passages_only_in_the_same_output_channel() {
+        let text = passage("channel-isolation");
+        for (prompt, field, expected) in [
+            (0, "reasoning", false),
+            (1, "reasoning_content", false),
+            (2, "content", false),
+            (3, "content", false),
+            (4, "content", true),
+        ] {
+            let mut monitor = repetition::Repetition::default();
+            let reply = json!({"choices":[{"message":{(field):text}}]});
+            assert_eq!(
+                monitor.observe_chat(&reply, Some(prompt), false).1,
+                expected,
+                "prompt {prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_unique_prefix_does_not_make_shared_passages_framing_dependent() {
+        for buffered in [false, true] {
+            let text = passage(&format!("long-shared-{buffered}"));
+            for prompt in [0, 1] {
+                assert!(
+                    !repetition::Repetition::default()
+                        .observe_chat(
+                            &json!({"choices":[{"message":{"content":text}}]}),
+                            Some(prompt),
+                            false,
+                        )
+                        .1
+                );
+            }
+            let mut monitor = repetition::Repetition::default();
+            let prefix = (0..24_000)
+                .map(|word| format!("lead{buffered}w{word} "))
+                .collect::<String>();
+            let flagged = if buffered {
+                monitor
+                    .observe_chat(
+                        &json!({"choices":[{"message":{"content":prefix + &text}}]}),
+                        Some(2),
+                        false,
+                    )
+                    .1
+            } else {
+                assert!(
+                    !monitor
+                        .observe_chat(
+                            &json!({"choices":[{"delta":{"content":prefix}}]}),
+                            Some(2),
+                            true
+                        )
+                        .1
+                );
+                monitor
+                    .observe_chat(
+                        &json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}]}),
+                        Some(2),
+                        true,
+                    )
+                    .1
+            };
+            assert!(flagged, "buffered={buffered}");
+        }
+    }
+
+    fn repetition_reported(context: &Context) -> bool {
+        let request = context.lock().unwrap();
+        crate::realtime_telemetry::snapshot(500)["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| {
+                event["request_id"].as_str() == request.request_id.as_deref()
+                    && event["stage"] == "repetition_detected"
+            })
+    }
+
+    #[tokio::test]
+    async fn buffered_chat_reports_repeated_assistant_text() {
+        let context = context(Instant::now(), "chat", Some("repeat-buffered".into()));
+        CURRENT.scope(context.clone(), async {
+            let text = [REPEATED; 3].join("\u{2003}");
+            observe_frame(&json!({"choices":[{"index":0,"message":{"content":text},"finish_reason":"stop"}]}), None, OutputShape::ChatMessage);
+            assert!(repetition_reported(&context));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn chat_repetition_is_independent_of_how_words_are_split() {
+        let context = context(Instant::now(), "chat", Some("repeat-fragmented".into()));
+        CURRENT.scope(context.clone(), async {
+            for cut in 1..=3 {
+                for (index, word) in REPEATED.split_whitespace().enumerate() {
+                    let (first, last) = word.split_at(cut);
+                    let separator = if cut == 3 && index == 7 { "" } else { "\u{2003}" };
+                    for piece in [first.to_owned(), format!("{last}{separator}")] {
+                        observe_frame(&json!({"choices":[{"index":0,"delta":{"content":piece},"finish_reason":null}]}), None, OutputShape::ChatDelta);
+                    }
+                }
+            }
+            assert!(!repetition_reported(&context), "the last partial word has not ended");
+            observe_frame(&json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}), None, OutputShape::ChatDelta);
+            assert!(repetition_reported(&context));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn choice_and_reasoning_boundaries_do_not_form_repeated_text() {
+        let context = context(Instant::now(), "chat", Some("repeat-chat-isolated".into()));
+        CURRENT
+            .scope(context.clone(), async {
+                for _ in 0..3 {
+                    for (index, channel, text) in [
+                        (0, "content", "alpine betaine "),
+                        (1, "content", "gamma-ray deltaic "),
+                        (0, "reasoning_content", "epsilon zetalin "),
+                        (1, "reasoning", "etamine thetans "),
+                    ] {
+                        observe_frame(
+                            &json!({"choices":[{"index":index,"delta":{(channel):text}}]}),
+                            None,
+                            OutputShape::ChatDelta,
+                        );
+                    }
+                }
+                assert!(!repetition_reported(&context));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn responses_tool_arguments_are_not_assistant_text() {
+        let context = context(Instant::now(), "responses", Some("repeat-tool-args".into()));
+        CURRENT.scope(context.clone(), async {
+            let text = [REPEATED; 3].join(" ");
+            observe_frame(&json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":text}), None, OutputShape::ResponsesEvent);
+            assert!(!repetition_reported(&context));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn responses_finishes_the_last_word_without_replaying_terminal_text() {
+        let context = context(Instant::now(), "responses", Some("repeat-responses".into()));
+        CURRENT.scope(context.clone(), async {
+            let text = [REPEATED; 3].join(" ");
+            let (first, last) = text.split_at(text.len() - 3);
+            for delta in [first, last] {
+                observe_frame(&json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":delta}), None, OutputShape::ResponsesEvent);
+            }
+            assert!(!repetition_reported(&context));
+            observe_frame(&json!({"type":"response.output_text.done","output_index":0,"content_index":0,"text":text}), None, OutputShape::ResponsesEvent);
+            assert!(!repetition_reported(&context));
+            observe_frame(&json!({"type":"response.incomplete","response":{"output":[{"type":"message","content":[{"type":"output_text","text":text}]}]}}), None, OutputShape::ResponsesEvent);
+            assert!(repetition_reported(&context));
+        }).await;
+    }
+
     /// A passage unique to one test, so parallel tests never share shingles.
     fn passage(salt: &str) -> String {
         (0..200)
@@ -1033,7 +1259,7 @@ mod loop_detection_tests {
                 }
                 // Stream the passage in several chunks, as an upstream would.
                 for chunk in text.split(' ').collect::<Vec<_>>().chunks(25) {
-                    observe(&json!({"choices":[{"delta":{"content": format!("{} ", chunk.join(" "))}}]}), None);
+                    observe_frame(&json!({"choices":[{"delta":{"content": format!("{} ", chunk.join(" "))}}]}), None, OutputShape::ChatDelta);
                 }
             })
             .await;

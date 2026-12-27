@@ -1809,6 +1809,7 @@
     const provider = byId("first-endpoint-provider"), url = byId("first-endpoint-url");
     const apiKey = byId("first-endpoint-api-key"), alias = byId("first-endpoint-alias");
     const lanes = byId("first-endpoint-lanes"), context = byId("first-endpoint-context");
+    const billedCheck = byId("first-endpoint-billed-check");
     const path = "/dashboard/setup/endpoints";
     const options = { credentials: "same-origin", cache: "no-store", redirect: "error" };
     const restart = "Restart Router to apply the saved configuration.";
@@ -1820,7 +1821,8 @@
       fields.disabled = !snapshot?.can_save || needsReview || phase === "write" || phase === "read";
       discover.disabled = phase !== null;
       model.disabled = modelFields.hidden || phase === "probe";
-      submit.disabled = phase !== null || !model.value;
+      submit.disabled = phase !== null || !model.value || (openai() && !billedCheck.checked);
+      billedCheck.disabled = phase !== null || !openai() || !model.value;
       probe.disabled = phase !== null || !model.value;
       refresh.disabled = phase !== null;
       for (const remove of list.querySelectorAll("button")) remove.disabled = !snapshot?.can_save || needsReview || phase !== null;
@@ -1835,6 +1837,7 @@
     function clearDiscovery() {
       modelFields.hidden = true;
       model.replaceChildren(placeholder("Check live models first"));
+      billedCheck.checked = false;
       context.value = "";
       if (alias.value === suggestion) alias.value = "";
       suggestion = "";
@@ -1844,6 +1847,7 @@
     function syncProvider() {
       byId("first-endpoint-openai-key-wrap").hidden = !openai();
       byId("first-endpoint-cloud-help").hidden = !openai();
+      byId("first-endpoint-billed-check-wrap").hidden = !openai();
       byId("first-endpoint-local-help").hidden = openai();
       byId("first-endpoint-url-help").hidden = openai();
       apiKey.required = openai();
@@ -1863,7 +1867,9 @@
     url.addEventListener("input", () => { localUrl = url.value; endpointChanged(); });
     apiKey.addEventListener("input", endpointChanged);
     lanes.addEventListener("input", () => { laneDraft[provider.value] = lanes.value; });
+    billedCheck.addEventListener("change", syncControls);
     model.addEventListener("change", () => {
+      billedCheck.checked = false;
       const option = model.selectedOptions[0];
       const limit = option?.dataset.context;
       context.value = limit || "";
@@ -1871,15 +1877,16 @@
         suggestion = model.value.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 58) || "local-chat";
         alias.value = suggestion;
       }
-      discoveryMessage.textContent = model.value && !limit
-        ? "The server did not report a context limit. Enter a limit you have tested."
-        : "Review the alias and limits before saving. Probing capabilities is optional.";
+      discoveryMessage.textContent = !model.value ? "Choose a listed model to continue."
+        : `Text chat is not verified by the listing. ${!limit
+          ? "Enter a context limit you have tested."
+          : "Review the alias and limits before saving."}`;
       syncControls();
     });
 
     function request(method, body, suffix = "") {
       return fetch(path + suffix, { ...options, method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-        // The server can run four sequential 30-second probes after discovery.
+        // Optional capability tests have a longer deadline than a save check.
         signal: AbortSignal.timeout(body.probe ? 135000 : 20000) });
     }
     async function readConfig() {
@@ -1978,8 +1985,8 @@
           model.dispatchEvent(new Event("change"));
         }
         discoveryMessage.textContent = models.length === 1
-          ? `1 live model found. ${context.value ? "Confirm the settings before saving." : "Enter a context limit you have tested."}`
-          : `${number(models.length)} live models found. Choose a model to continue.`;
+          ? `1 chat model candidate found. Text chat is not verified by the listing. ${context.value ? "Confirm the settings before saving." : "Enter a context limit you have tested."}`
+          : `${number(models.length)} chat model candidates found. Text chat is not verified by the listing. Choose a model to continue.`;
       } catch (error) {
         discoveryMessage.textContent = error instanceof TypeError || error instanceof SyntaxError
           ? "Could not complete the model check. Try again." : error.message;
@@ -1992,8 +1999,9 @@
     async function mutate(method, endpoint) {
       const adding = method === "POST";
       const label = adding ? "save" : "removal";
+      if (adding) billedCheck.checked = false;
       phase = "write"; syncControls();
-      message.textContent = adding ? "Saving endpoint…" : "Removing endpoint…";
+      message.textContent = adding ? "Checking text chat before saving…" : "Removing endpoint…";
       let confirmed = false, refusal = "";
       try {
         const response = await request(method, endpoint);
@@ -2044,7 +2052,10 @@
       endpoint.context_limit = Number(endpoint.context_limit);
       endpoint.lanes = Number(endpoint.lanes);
       endpoint.base_url = endpoint.base_url.trim();
-      if (openai()) endpoint.api_key = apiKey.value.trim();
+      if (openai()) {
+        endpoint.api_key = apiKey.value.trim();
+        endpoint.allow_billed_chat_check = billedCheck.checked;
+      }
       void mutate("POST", endpoint);
     });
     discover.addEventListener("click", () => void runDiscovery(false));

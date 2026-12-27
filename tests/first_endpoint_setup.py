@@ -2,6 +2,8 @@
 
 import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -12,7 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Lock, Thread
 import time
 from dashboard_http import MODEL, fixture_backend
 
@@ -157,6 +159,181 @@ def local_save_rechecks_live_model(cookie, config, endpoint):
     }, outcomes
 
 
+def local_chat_compatibility(cookie, config, endpoint):
+    entries = [
+        {"id": MODEL, "context_length": 8192},
+        {"id": "embedding-fixture"},
+        {"id": "owner/embed-v1"},
+        {"id": "BAAI/bge-small-en-v1.5"},
+        {"id": "opaque-encoder", "model_info": {"mode": "embedding"}},
+        {"id": "opaque-rank", "task": "rerank"},
+        {"id": "opaque-feature", "capabilities": ["embedding"]},
+        {"id": "opaque-metadata", "metadata": {"capabilities": {"chat": False}}},
+        {"id": "opaque-endpoint", "supported_endpoints": ["/v1/embeddings"]},
+        {"id": "opaque-multiple", "supported_endpoints": ["/v1/embeddings", "/v1/chat/completions"],
+         "capabilities": ["chat", "embedding"]},
+        {"id": "opaque-bare"},
+        {"id": "opaque-empty"},
+        {"id": "opaque-oversize"},
+        {"id": "opaque-wrong-model"},
+        {"id": "opaque-not-completion"},
+        {"id": "support-image-chat", "model_info": {"mode": "chat"}},
+        {"id": "opaque-duplicate"},
+        {"id": "opaque-duplicate", "model_info": {"mode": "embedding"}},
+    ]
+    calls = []
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def reply(self, body, status=200):
+            encoded = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def do_GET(self):
+            calls.append(self.path)
+            if self.path == "/health":
+                self.reply({})
+            elif self.path == "/v1/models":
+                self.reply({"data": entries})
+            else:
+                self.reply({}, 404)
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, body, self.headers.get("Authorization")))
+            model = body["model"]
+            if model == "opaque-bare":
+                return self.reply({"error": "synthetic private backend diagnostic"}, 400)
+            reply = {"model": model, "object": "chat.completion", "choices": [{"index": 0,
+                     "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}]}
+            if model == "opaque-wrong-model":
+                reply["model"] = MODEL
+            if model == "opaque-not-completion":
+                reply["choices"][0]["finish_reason"] = "tool_calls"
+            if model == "opaque-empty":
+                reply["choices"][0]["message"]["content"] = " \n"
+            if model == "opaque-oversize":
+                reply["unused"] = "x" * (256 * 1024)
+            self.reply(reply)
+
+    hidden = ["embedding-fixture", "owner/embed-v1", "BAAI/bge-small-en-v1.5", "opaque-encoder", "opaque-rank",
+              "opaque-feature", "opaque-metadata", "opaque-endpoint", "opaque-duplicate"]
+    failed = ["opaque-bare", "opaque-empty", "opaque-oversize", "opaque-wrong-model", "opaque-not-completion"]
+    admitted = ["opaque-multiple", "support-image-chat"]
+    outcomes = {}
+    with ThreadingHTTPServer(("127.0.0.1", 0), Backend) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/v1"
+            status, _, body = manage(FORM + "/discover", {"base_url": url}, cookie)
+            assert status == 200, (status, body)
+            outcomes["discovery"] = ([item["id"] for item in json.loads(body)["models"]], calls[:])
+            owner = {"Cookie": cookie, "Origin": ORIGIN}
+            for index, model in enumerate(hidden + failed + admitted):
+                alias = f"compat-{index}"
+                before = config.read_bytes()
+                calls.clear()
+                status, _, data = manage(FORM, endpoint | {"model": model, "alias": alias, "base_url": url,
+                                                          "api_key": "-".join(("sk", "synthetic-never-send-to-local"))}, cookie)
+                outcomes[model] = (status, config.read_bytes() == before, deepcopy(calls))
+                assert b"synthetic private backend diagnostic" not in data
+                if status == 201:
+                    assert request(4012, FORM, "DELETE", {"alias": alias}, owner)[0] == 204
+                assert config.read_bytes() == before
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+    listing = ["/health", "/v1/models"]
+
+    proof = lambda model: ("/v1/chat/completions", {"model": model, "messages": [
+        {"role": "user", "content": "Reply with OK"}], "max_tokens": 96, "stream": False}, None)
+    assert outcomes == {
+        "discovery": (sorted([MODEL, *failed, *admitted]), listing),
+        **{model: (400, True, listing) for model in hidden},
+        **{model: (400, True, [*listing, proof(model)]) for model in failed},
+        **{model: (201, False, [*listing, proof(model)]) for model in admitted},
+    }, outcomes
+
+
+def cloud_save_requires_consent(cookie, config):
+    cloud = {"alias": "cloud-consent", "base_url": "https://api.openai.com/v1", "provider": "openai",
+             "model": "gpt-4.1-mini", "context_limit": 8192}
+    before = config.read_bytes()
+    for body in (cloud, cloud | {"allow_billed_chat_check": False}):
+        status, _, result = manage(FORM, body, cookie)
+        assert (status, json.loads(result)) == (
+            400, {"error": "Allow one potentially billed OpenAI text chat check before saving."},
+        ), (status, result)
+        assert config.read_bytes() == before
+        assert not config.with_name("openai-cloud-consent.key").exists()
+
+
+def discovery_and_save_share_check_budget(cookie, config, endpoint):
+    calls = []
+    lock, held, release = Lock(), Event(), Event()
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):
+            with lock:
+                calls.append(self.path)
+                count = calls.count("/v1/models")
+            if self.path == "/v1/models" and count <= 2:
+                if count == 2:
+                    held.set()
+                if not release.wait(timeout=4):
+                    return self.send_error(503)
+            self.send_response(200)
+            self.end_headers()
+            if self.path == "/v1/models":
+                self.wfile.write(json.dumps({"data": [{"id": MODEL}]}).encode())
+
+        def do_POST(self):
+            with lock:
+                calls.append(self.path)
+            self.send_error(400)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Backend) as server, ThreadPoolExecutor(2) as pool:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        discover = FORM + "/discover"
+        url = {"base_url": f"http://127.0.0.1:{server.server_port}/v1"}
+        save = endpoint | url | {"alias": "check-budget"}
+        headers = {"Origin": ORIGIN, "Cookie": cookie}
+        before = config.read_bytes()
+        try:
+            first = pool.submit(request, 4012, discover, "POST", url, headers)
+            second = pool.submit(request, 4012, FORM, "POST", save, headers)
+            assert held.wait(3), "one discovery and one save should occupy both check slots"
+            try:
+                excess = [request(4012, path, "POST", body, headers)[0]
+                          for path, body in [(discover, url), (FORM, save)]]
+                with lock:
+                    calls_while_held = sorted(calls)
+            finally:
+                release.set()
+            assert (excess, calls_while_held) == ([429, 429], ["/health"] * 2 + ["/v1/models"] * 2), (
+                excess, calls_while_held,
+            )
+            assert (first.result(timeout=5)[0], second.result(timeout=5)[0]) == (200, 400)
+            assert request(4012, discover, "POST", url, headers)[0] == 200
+            assert config.read_bytes() == before
+        finally:
+            release.set()
+            server.shutdown()
+            worker.join(timeout=5)
+
+
 def run(binary, parent, port):
     home = parent / "user"
     state = home / ".soulsteads" / "router"
@@ -250,6 +427,9 @@ def run(binary, parent, port):
         assert request(4012, FORM, "DELETE", {"alias": longest_alias}, owner)[0] == 204
         assert config.read_bytes() == saved, "removal restores the previous managed config"
         local_save_rechecks_live_model(cookie, config, endpoint)
+        local_chat_compatibility(cookie, config, endpoint)
+        cloud_save_requires_consent(cookie, config)
+        discovery_and_save_share_check_budget(cookie, config, endpoint)
         assert catalog(key) == []
     assert not (state / "endpoints.json").exists()
     with start(binary, state):
@@ -258,7 +438,7 @@ def run(binary, parent, port):
         assert catalog(key) == [endpoint["alias"]]
         for _ in range(50):
             status, _, body = request(4011, "/v1/chat/completions", "POST",
-                {"model": endpoint["alias"], "max_tokens": 1, "messages":[{"role":"user","content":"Hi"}]},
+                {"model": endpoint["alias"], "max_tokens": 16, "messages":[{"role":"user","content":"Hi"}]},
                 {"Authorization": f"Bearer {key}"})
             if status == 200:
                 break
@@ -318,7 +498,7 @@ def run(binary, parent, port):
     assert str(state / "config.yaml") in preview and "setup start" not in preview
     with start(binary, state):
         assert catalog((state / "client.key").read_text().strip()) == ["cli-chat"]
-    print("PASS: owner-only save, readiness and model rechecks, unchanged refused writes, restart, and offline CLI")
+    print("PASS: owner-only save, chat model filtering and proof, cloud consent, restart, and offline CLI")
 
 
 def run_browser(binary, parent, port):
@@ -347,7 +527,7 @@ def run_browser(binary, parent, port):
         assert catalog(key) == [endpoint["alias"]]
         for _ in range(50):
             status, headers, _ = request(4011, "/v1/chat/completions", "POST",
-                {"model": endpoint["alias"], "max_tokens": 1, "messages": [{"role": "user", "content": "Hi"}]},
+                {"model": endpoint["alias"], "max_tokens": 16, "messages": [{"role": "user", "content": "Hi"}]},
                 {"Authorization": f"Bearer {key}"})
             if status == 200:
                 break
@@ -368,7 +548,9 @@ if __name__ == "__main__":
     with (
         # Router setup needs a short canonical path for its Unix sockets.
         tempfile.TemporaryDirectory(prefix="rfe-", dir="/tmp") as directory,
-        fixture_backend(complete_chat=True) as first,
+        # The backend rejects one-token requests. Saving must still produce an
+        # alias whose restart health check uses the same text-chat contract.
+        fixture_backend(complete_chat=True, client_tokens=16) as first,
     ):
         parent = Path(directory).resolve()
         run(binary, parent, first)

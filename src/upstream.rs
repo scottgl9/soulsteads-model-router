@@ -657,7 +657,13 @@ pub(super) async fn forward_validated(
                                 expected_choices,
                             ) =>
                         {
-                            crate::audit::observe(&payload, None);
+                            use crate::audit::OutputShape;
+                            let shape = match contract {
+                                ResponseContract::Chat => OutputShape::ChatMessage,
+                                ResponseContract::Responses => OutputShape::ResponsesSnapshot,
+                                ResponseContract::Embeddings { .. } => OutputShape::Other,
+                            };
+                            crate::audit::observe_frame(&payload, None, shape);
                             crate::audit::backend("complete");
                             attempt.finish("validated", http_status);
                             return Ok((idx, permit, ValidatedBody::Json(payload)));

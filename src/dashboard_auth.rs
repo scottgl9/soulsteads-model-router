@@ -32,6 +32,7 @@ const COOKIE_SCOPE: &str = "; Path=/dashboard; Secure; HttpOnly; SameSite=Strict
 const SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const SESSION_LIMIT: usize = 32;
 const ATTEMPT_INTERVAL: Duration = Duration::from_millis(400);
+const ENDPOINT_CHECK_LIMIT: usize = 2;
 
 #[path = "dashboard_reload.rs"]
 mod reload;
@@ -39,6 +40,7 @@ mod reload;
 struct Console {
     routing_review: Option<Mutex<Option<reload::Review>>>,
     first_endpoint: bool,
+    endpoint_checks: Semaphore,
     manager_origin: Option<String>,
     launches: Mutex<HashMap<[u8; 32], Instant>>,
     mode: AuthMode,
@@ -481,19 +483,29 @@ async fn save_first_endpoint(
         return invalid_endpoint_fields();
     }
     let openai = endpoint.provider == "openai";
+    if openai && !endpoint.allow_billed_chat_check {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Allow one potentially billed OpenAI text chat check before saving.",
+        );
+    }
+    let Ok(check) = console.endpoint_checks.try_acquire() else {
+        return endpoint_checks_busy();
+    };
     let api_key = discovery_key(openai, endpoint.api_key.as_deref());
     let client = match discovery_client(Duration::from_secs(if openai { 10 } else { 5 })) {
         Ok(client) => client,
         Err(_) => return unavailable(),
     };
-    // Discovery is advisory. Recheck the selected model before any write.
+    // Discovery only suggests candidates. Recheck the catalog, then prove that
+    // the exact requested model can return non-streaming text before writing.
     let ready = if openai {
         api_key.is_some()
     } else {
         local_endpoint_ready(&client, &endpoint.base_url).await
     };
     if !ready
-        || !endpoint_models(&client, &endpoint.base_url, api_key)
+        || !endpoint_models(&client, &endpoint.base_url, openai, api_key)
             .await
             .is_some_and(|models| {
                 models
@@ -504,12 +516,19 @@ async fn save_first_endpoint(
         return problem(
             StatusCode::BAD_REQUEST,
             if openai {
-                "OpenAI key or model could not be verified. Check live models first."
+                "The OpenAI key or advertised chat candidate could not be confirmed. Check live models again."
             } else {
-                "The local server is not ready or no longer advertises the selected model. Check live models again."
+                "The local server is not ready or no longer advertises the selected model as a chat candidate. Check live models again."
             },
         );
     }
+    if !check_endpoint_chat(&client, &endpoint.base_url, &endpoint.model, api_key).await {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "The selected model did not return a valid text chat reply in the bounded check. No endpoint was saved.",
+        );
+    }
+    drop(check);
     let saved = tokio::task::spawn_blocking(move || {
         // Keep session revocation and file publication ordered.
         let sessions = console
@@ -549,10 +568,18 @@ fn invalid_endpoint_fields() -> Response {
     )
 }
 
+fn endpoint_checks_busy() -> Response {
+    problem(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Endpoint checks are busy. Try again shortly.",
+    )
+}
+
 fn discovery_client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .timeout(timeout)
         .build()
 }
@@ -566,19 +593,53 @@ async fn local_endpoint_ready(client: &reqwest::Client, base_url: &str) -> bool 
 async fn endpoint_models(
     client: &reqwest::Client,
     base_url: &str,
+    openai: bool,
     api_key: Option<&str>,
 ) -> Option<Vec<serde_json::Value>> {
     let mut request = client.get(format!("{base_url}/models"));
     if let Some(key) = api_key {
         request = request.bearer_auth(key);
     }
+    let value = bounded_setup_json(request, 2 * 1024 * 1024).await?;
+    value.get("data")?.as_array()?;
+    Some(crate::first_endpoint::models_from_json(&value, openai))
+}
+
+async fn bounded_setup_json(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+) -> Option<serde_json::Value> {
     let response = request.send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let value = response.json::<serde_json::Value>().await.ok()?;
-    value.get("data")?.as_array()?;
-    Some(crate::first_endpoint::models_from_json(&value))
+    crate::first_endpoint::bounded_json(response, limit)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn check_endpoint_chat(
+    client: &reqwest::Client,
+    base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+) -> bool {
+    use crate::{config::RouteKind, first_endpoint as setup};
+
+    let body = setup::text_check_payload(model, api_key.is_some());
+    let mut request = client
+        .post(format!("{base_url}/chat/completions"))
+        .timeout(setup::TEXT_CHECK_TIMEOUT);
+    let kind = if let Some(key) = api_key {
+        request = request.bearer_auth(key);
+        RouteKind::Cloud
+    } else {
+        RouteKind::Local
+    };
+    bounded_setup_json(request.json(&body), setup::TEXT_CHECK_BYTES)
+        .await
+        .is_some_and(|reply| setup::valid_text_check(&reply, model, kind))
 }
 
 #[derive(Deserialize)]
@@ -625,6 +686,9 @@ async fn discover_endpoint(
             "Use a numeric loopback or Tailnet HTTP URL with an explicit port ending in /v1.",
         );
     }
+    let Ok(_check) = console.endpoint_checks.try_acquire() else {
+        return endpoint_checks_busy();
+    };
     let client = match discovery_client(Duration::from_secs(5)) {
         Ok(client) => client,
         Err(_) => return unavailable(),
@@ -636,40 +700,9 @@ async fn discover_endpoint(
             .into_response();
     }
     let api_key = discovery_key(openai, input.api_key.as_deref());
-    let listing = endpoint_models(&client, &input.base_url, api_key).await;
+    let listing = endpoint_models(&client, &input.base_url, openai, api_key).await;
     let healthy = listing.is_some();
-    let models = listing
-        .map(|models| {
-            if openai {
-                models
-                    .into_iter()
-                    .filter(|model| {
-                        let id = model["id"].as_str().unwrap_or_default();
-                        (id.starts_with("gpt-")
-                            || id.starts_with("chatgpt-")
-                            || ["o1", "o3", "o4"].iter().any(|prefix| {
-                                id == *prefix || id.starts_with(&format!("{prefix}-"))
-                            }))
-                            && ![
-                                "embedding",
-                                "whisper",
-                                "tts",
-                                "dall-e",
-                                "image",
-                                "audio",
-                                "realtime",
-                                "transcribe",
-                                "moderation",
-                            ]
-                            .iter()
-                            .any(|part| id.contains(part))
-                    })
-                    .collect()
-            } else {
-                models
-            }
-        })
-        .unwrap_or_default();
+    let models = listing.unwrap_or_default();
     let capabilities = if input.probe {
         let model = input.model.clone().or_else(|| {
             models
@@ -1028,6 +1061,7 @@ pub(super) async fn from_env(
     let console = Arc::new(Console {
         routing_review,
         first_endpoint,
+        endpoint_checks: Semaphore::new(ENDPOINT_CHECK_LIMIT),
         manager_origin,
         launches: Mutex::new(HashMap::new()),
         app,
@@ -1595,6 +1629,37 @@ mod capability_probe_tests {
                 .iter()
                 .all(|(auth, _)| auth.as_deref() == Some("Bearer sk-test"))
         );
+    }
+
+    #[tokio::test]
+    async fn cloud_save_check_sends_one_bounded_model_qualified_text_request() {
+        use super::{check_endpoint_chat, discovery_client};
+
+        fn snapshot(body: &serde_json::Value) -> (StatusCode, serde_json::Value) {
+            let requested = body["model"].as_str().unwrap();
+            assert_eq!(
+                *body,
+                json!({"model": requested, "messages": [{"role": "user", "content": "Reply with OK"}],
+                    "stream": false, "max_completion_tokens": 128})
+            );
+            (
+                StatusCode::OK,
+                json!({"model":"gpt-4o-2024-08-06","choices":[{"finish_reason":"stop",
+                    "message":{"role":"assistant","content":"OK"}}]}),
+            )
+        }
+        let client = discovery_client(Duration::from_secs(5)).unwrap();
+        for (model, accepted) in [("gpt-4o", true), ("gpt-4o-mini", false)] {
+            let (base, seen) = serve(snapshot).await;
+            assert_eq!(
+                check_endpoint_chat(&client, &base, model, Some("sk-test")).await,
+                accepted
+            );
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [(Some("Bearer sk-test".into()), 128)]
+            );
+        }
     }
 
     #[tokio::test]

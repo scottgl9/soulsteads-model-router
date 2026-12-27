@@ -3,6 +3,7 @@ use crate::{config, dashboard_accounts::random_token};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    collections::HashSet,
     ffi::{CStr, CString},
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
@@ -34,6 +35,11 @@ pub(super) struct FirstEndpoint {
     pub(super) lanes: usize,
     #[serde(default, skip_serializing)]
     pub(super) api_key: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub(super) allow_billed_chat_check: bool,
+    // Set only by the writer after a browser chat check, never by JSON input.
+    #[serde(skip)]
+    local_chat_verified: bool,
 }
 fn default_provider() -> String {
     "local".into()
@@ -204,9 +210,14 @@ fn policy_many(dir: &Path, endpoints: &[FirstEndpoint]) -> io::Result<Vec<u8>> {
                 }),
             );
         } else {
+            let adapter = if e.local_chat_verified {
+                VERIFIED_LOCAL_TEXT_ADAPTER
+            } else {
+                OFFLINE_LOCAL_TEXT_ADAPTER
+            };
             routes.push(json!({
                 "name":route, "kind":"local", "base_url":e.base_url, "model":e.model,
-                "safe_concurrency":e.lanes, "context_limit":e.context_limit, "adapter_version":"setup-local-text",
+                "safe_concurrency":e.lanes, "context_limit":e.context_limit, "adapter_version":adapter,
                 "capabilities":["text"], "streaming":false, "enabled":true
             }));
             aliases.insert(
@@ -291,6 +302,9 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<Vec<FirstEndpoint>> {
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(1),
             api_key: None,
+            allow_billed_chat_check: false,
+            local_chat_verified: route["adapter_version"].as_str()
+                == Some(VERIFIED_LOCAL_TEXT_ADAPTER),
         });
     }
     // Accept only configs this setup flow generated (including the legacy
@@ -307,7 +321,7 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<Vec<FirstEndpoint>> {
         let legacy = json!({
             "bind":"127.0.0.1","listener_mode":"loopback","port":ROUTER_PORT,
             "credentials":[{"name":"setup-client","key_file":key,"aliases":[e.alias],"allowed_routes":["local-server"],"class":"interactive","operator":false}],
-            "routes":[{"name":"local-server","kind":"local","base_url":e.base_url,"model":e.model,"safe_concurrency":1,"context_limit":e.context_limit,"adapter_version":"setup-local-text","capabilities":["text"],"streaming":false,"enabled":true}],
+            "routes":[{"name":"local-server","kind":"local","base_url":e.base_url,"model":e.model,"safe_concurrency":1,"context_limit":e.context_limit,"adapter_version":OFFLINE_LOCAL_TEXT_ADAPTER,"capabilities":["text"],"streaming":false,"enabled":true}],
             "aliases":{e.alias.clone():{"context_limit":e.context_limit,"capabilities":["text"],"streaming":false,"routes":[{"route":"local-server","priority":10}]}}
         });
         let mut legacy_bytes = serde_json::to_vec_pretty(&legacy)?;
@@ -319,6 +333,59 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<Vec<FirstEndpoint>> {
     Err(conflict())
 }
 
+pub(super) const VERIFIED_LOCAL_TEXT_ADAPTER: &str = "setup-verified-local-text";
+const OFFLINE_LOCAL_TEXT_ADAPTER: &str = "setup-local-text";
+pub(super) const TEXT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+pub(super) const TEXT_CHECK_BYTES: usize = 128 * 1024;
+
+pub(super) fn text_check_payload(model: &str, openai: bool) -> serde_json::Value {
+    let (budget_field, budget) = if openai {
+        ("max_completion_tokens", 128)
+    } else {
+        ("max_tokens", 96)
+    };
+    json!({"model":model, "messages":[{"role":"user", "content":"Reply with OK"}],
+        "stream":false, (budget_field):budget})
+}
+
+pub(super) fn valid_text_check(
+    reply: &serde_json::Value,
+    model: &str,
+    kind: config::RouteKind,
+) -> bool {
+    crate::upstream::valid_chat(reply, crate::upstream::ExpectedModel::new(model, kind))
+        && reply["choices"]
+            .as_array()
+            .is_some_and(|choices| choices.len() == 1)
+        && matches!(
+            reply["choices"][0]["finish_reason"].as_str(),
+            Some("stop" | "length")
+        )
+        && reply["choices"][0]["message"]["content"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())
+}
+
+pub(super) async fn bounded_json(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Option<serde_json::Value>, reqwest::Error> {
+    if response
+        .content_length()
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Ok(None);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit - body.len() {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&body).ok())
+}
+
 pub(super) fn validate_url(base_url: &str) -> io::Result<()> {
     validate(&FirstEndpoint {
         alias: "probe".into(),
@@ -328,10 +395,129 @@ pub(super) fn validate_url(base_url: &str) -> io::Result<()> {
         context_limit: 4096,
         lanes: 1,
         api_key: None,
+        allow_billed_chat_check: false,
+        local_chat_verified: false,
     })
 }
 
-pub(super) fn models_from_json(value: &serde_json::Value) -> Vec<serde_json::Value> {
+fn non_chat_id(id: &str, openai: bool) -> bool {
+    // Local IDs are arbitrary. Use whole name components rather than rejecting
+    // words like "image" inside a multimodal chat model's name.
+    let lower = id.to_ascii_lowercase();
+    if lower.starts_with("baai/bge-")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| {
+                matches!(
+                    part,
+                    "embed"
+                        | "embedding"
+                        | "embeddings"
+                        | "rerank"
+                        | "reranker"
+                        | "whisper"
+                        | "tts"
+                )
+            })
+    {
+        return true;
+    }
+    // OpenAI lists multiple products together. Retain its chat family allowlist.
+    openai
+        && (!(id.starts_with("gpt-")
+            || id.starts_with("chatgpt-")
+            || ["o1", "o3", "o4"].iter().any(|family| {
+                id == *family
+                    || id
+                        .strip_prefix(family)
+                        .is_some_and(|suffix| suffix.starts_with('-'))
+            }))
+            || [
+                "image",
+                "audio",
+                "realtime",
+                "transcribe",
+                "moderation",
+                "instruct",
+                "codex",
+                "deep-research",
+            ]
+            .iter()
+            .any(|part| lower.contains(part)))
+}
+
+// Only exclude on known task names, not absent or unfamiliar metadata.
+fn non_chat_task(value: &serde_json::Value) -> bool {
+    value.as_str().is_some_and(|task| {
+        matches!(
+            task.trim().to_ascii_lowercase().as_str(),
+            "embed"
+                | "embedding"
+                | "embeddings"
+                | "feature-extraction"
+                | "sentence-similarity"
+                | "rerank"
+                | "reranker"
+                | "classification"
+                | "text-classification"
+                | "moderation"
+                | "audio"
+                | "asr"
+                | "transcription"
+                | "automatic-speech-recognition"
+                | "tts"
+                | "text-to-speech"
+                | "image"
+                | "text-to-image"
+        )
+    })
+}
+
+fn advertises_non_chat(item: &serde_json::Value) -> bool {
+    let fields = [
+        Some(item),
+        item.get("model_info"),
+        item.get("metadata"),
+        item.get("meta"),
+    ];
+    fields.into_iter().flatten().any(|fields| {
+        let capabilities = fields.get("capabilities");
+        ["mode", "task", "pipeline_tag"]
+            .into_iter()
+            .any(|key| fields.get(key).is_some_and(non_chat_task))
+            || capabilities
+                .and_then(|c| c.get("chat"))
+                .and_then(|v| v.as_bool())
+                == Some(false)
+            || capabilities
+                .and_then(|c| c.as_array())
+                .is_some_and(|tasks| !tasks.is_empty() && tasks.iter().all(non_chat_task))
+            || fields
+                .get("supported_endpoints")
+                .and_then(|v| v.as_array())
+                .is_some_and(|endpoints| {
+                    !endpoints.is_empty()
+                        && endpoints.iter().all(|value| {
+                            value.as_str().is_some_and(|endpoint| {
+                                matches!(
+                                    endpoint.trim_start_matches('/').trim_start_matches("v1/"),
+                                    "embeddings"
+                                        | "responses"
+                                        | "completions"
+                                        | "rerank"
+                                        | "moderations"
+                                        | "audio/speech"
+                                        | "audio/transcriptions"
+                                        | "audio/translations"
+                                        | "images/generations"
+                                )
+                            })
+                        })
+                })
+    })
+}
+
+pub(super) fn models_from_json(value: &serde_json::Value, openai: bool) -> Vec<serde_json::Value> {
     fn context(item: &serde_json::Value) -> Option<u64> {
         const KEYS: [&str; 8] = [
             "max_model_len",
@@ -363,6 +549,14 @@ pub(super) fn models_from_json(value: &serde_json::Value) -> Vec<serde_json::Val
         .get("data")
         .and_then(|v| v.as_array())
         .map(|items| {
+            // Conflicting duplicate descriptions are not evidence for chat.
+            let non_chat: HashSet<&str> = items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id")?.as_str()?;
+                    (non_chat_id(id, openai) || advertises_non_chat(item)).then_some(id)
+                })
+                .collect();
             items
                 .iter()
                 .filter_map(|item| {
@@ -371,6 +565,7 @@ pub(super) fn models_from_json(value: &serde_json::Value) -> Vec<serde_json::Val
                         || id.len() > 128
                         || id.trim() != id
                         || id.chars().any(char::is_control)
+                        || non_chat.contains(id)
                     {
                         return None;
                     }
@@ -528,6 +723,14 @@ pub(super) fn validate_for_save(endpoint: &FirstEndpoint) -> io::Result<()> {
 }
 
 pub(super) fn save(config: &Path, endpoint: &FirstEndpoint) -> io::Result<()> {
+    save_with_local_proof(config, endpoint, true)
+}
+
+fn save_with_local_proof(
+    config: &Path,
+    endpoint: &FirstEndpoint,
+    verified: bool,
+) -> io::Result<()> {
     validate_for_save(endpoint)?;
     write_managed(config, |dir, endpoints| {
         if endpoints.iter().any(|e| e.alias == endpoint.alias) {
@@ -551,6 +754,8 @@ pub(super) fn save(config: &Path, endpoint: &FirstEndpoint) -> io::Result<()> {
         }
         let mut stored = endpoint.clone();
         stored.api_key = None;
+        stored.allow_billed_chat_check = false;
+        stored.local_chat_verified = endpoint.provider == "local" && verified;
         endpoints.push(stored);
         Ok(None)
     })
@@ -712,7 +917,7 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
         [command] if command == "init" => init_default(),
         [command, dir] if command == "init" => init(Path::new(dir)),
         [command, dir, alias, base_url, model, context_limit] if command == "add-endpoint" => {
-            save(
+            save_with_local_proof(
                 &Path::new(dir).join("config.yaml"),
                 &FirstEndpoint {
                     alias: alias.clone(),
@@ -724,7 +929,10 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
                         .map_err(|_| invalid("CONTEXT must be a positive tested context limit"))?,
                     lanes: 1,
                     api_key: None,
+                    allow_billed_chat_check: false,
+                    local_chat_verified: false,
                 },
+                false,
             )?;
             println!("Endpoint saved in config.yaml. Start or restart Router to activate it.");
             Ok(())
@@ -759,6 +967,8 @@ mod openai_endpoint_tests {
             context_limit: 32768,
             lanes: 4,
             api_key: Some(fixture_key("initial")),
+            allow_billed_chat_check: false,
+            local_chat_verified: false,
         };
         save(&config, &endpoint).unwrap();
         let config_text = fs::read_to_string(&config).unwrap();
@@ -795,6 +1005,8 @@ mod openai_endpoint_tests {
             context_limit: 128000,
             lanes: 4,
             api_key: Some(fixture_key("initial")),
+            allow_billed_chat_check: false,
+            local_chat_verified: false,
         }
     }
 
@@ -807,6 +1019,8 @@ mod openai_endpoint_tests {
             context_limit: 32768,
             lanes: 2,
             api_key: None,
+            allow_billed_chat_check: false,
+            local_chat_verified: false,
         }
     }
 
@@ -930,6 +1144,49 @@ mod openai_endpoint_tests {
     }
 
     #[test]
+    fn offline_cli_preserves_legacy_routes_while_managing_a_mixed_config() {
+        let (_root, state) = managed_state();
+        let config = state.join("config.yaml");
+        let add_offline = |alias: &str| {
+            run(&[
+                "add-endpoint".into(),
+                state.display().to_string(),
+                alias.into(),
+                "http://127.0.0.1:45671/v1".into(),
+                "fixture-model".into(),
+                "8192".into(),
+            ])
+            .unwrap();
+        };
+        let adapter_markers = || {
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&config).unwrap()).unwrap()["routes"]
+                .as_array().unwrap().iter().map(|r| r["adapter_version"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        add_offline("old-local");
+        // Simulate the exact previous-version CLI format, not a hand-edited file.
+        let legacy = fs::read_to_string(&config)
+            .unwrap()
+            .replace(VERIFIED_LOCAL_TEXT_ADAPTER, "setup-local-text");
+        fs::write(&config, legacy).unwrap();
+        add_offline("new-local");
+        assert_eq!(adapter_markers(), ["setup-local-text", "setup-local-text"]);
+        save(&config, &local("browser-local")).unwrap();
+        assert_eq!(
+            adapter_markers(),
+            [
+                "setup-local-text",
+                "setup-local-text",
+                VERIFIED_LOCAL_TEXT_ADAPTER
+            ]
+        );
+        remove(&config, "new-local").unwrap();
+        assert_eq!(
+            adapter_markers(),
+            ["setup-local-text", VERIFIED_LOCAL_TEXT_ADAPTER]
+        );
+    }
+
+    #[test]
     fn managed_endpoints_round_trip_and_hand_edits_are_never_rewritten() {
         let (_root, state) = managed_state();
         let config = state.join("config.yaml");
@@ -967,7 +1224,7 @@ mod openai_endpoint_tests {
             {"id": "bad\nid"},
             {"name": "no-id"}
         ]});
-        let models = models_from_json(&listing);
+        let models = models_from_json(&listing, false);
         let summary: Vec<_> = models
             .iter()
             .map(|m| (m["id"].as_str().unwrap(), m["context_limit"].as_u64()))
@@ -982,6 +1239,6 @@ mod openai_endpoint_tests {
                 ("d-model", Some(65536))
             ]
         );
-        assert!(models_from_json(&json!({"object": "list"})).is_empty());
+        assert!(models_from_json(&json!({"object": "list"}), false).is_empty());
     }
 }

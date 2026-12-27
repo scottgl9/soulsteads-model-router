@@ -318,8 +318,15 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
         return RefreshOutcome::Finished;
     }
     // A bounded fixed text fixture qualifies serving. It is never counted as client traffic.
+    let setup_text = route.kind == RouteKind::Local
+        && route.adapter_version == first_endpoint::VERIFIED_LOCAL_TEXT_ADAPTER;
     let (path, mut fixture) = if route.kind == RouteKind::Embedding {
         ("embeddings", json!({"model":route.model,"input":"ping"}))
+    } else if setup_text {
+        (
+            "chat/completions",
+            first_endpoint::text_check_payload(&route.model, false),
+        )
     } else {
         (
             "chat/completions",
@@ -363,6 +370,9 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
         return RefreshOutcome::Busy;
     };
     let mut probe = runtime.probes.post(format!("{base}/{path}")).json(&fixture);
+    if setup_text {
+        probe = probe.timeout(first_endpoint::TEXT_CHECK_TIMEOUT);
+    }
     if let Some(key) = &runtime.policy.routes[idx].key {
         probe = probe.bearer_auth(String::from_utf8_lossy(key).as_ref());
     }
@@ -373,8 +383,14 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
             if !response.status().is_success() {
                 (None, "http_error", Some(code))
             } else {
-                match response.json::<Value>().await {
-                    Ok(body) => (Some(body), "success", Some(code)),
+                let parsed = if setup_text {
+                    first_endpoint::bounded_json(response, first_endpoint::TEXT_CHECK_BYTES).await
+                } else {
+                    response.json::<Value>().await.map(Some)
+                };
+                match parsed {
+                    Ok(Some(body)) => (Some(body), "success", Some(code)),
+                    Ok(None) => (None, "invalid_response", Some(code)),
                     Err(e) => (
                         None,
                         if e.is_timeout() {
@@ -408,7 +424,9 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
                             .strip_prefix(route.model.as_str())
                             .is_some_and(|suffix| suffix.starts_with('-')))
             });
-        if route.kind == RouteKind::Embedding {
+        if setup_text {
+            first_endpoint::valid_text_check(body, &route.model, RouteKind::Local)
+        } else if route.kind == RouteKind::Embedding {
             identity
                 && body
                     .get("data")

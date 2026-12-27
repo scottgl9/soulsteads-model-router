@@ -53,26 +53,37 @@ code or the inference key.
 
 In **Model endpoints**, choose **Local / Tailnet server** or **OpenAI cloud**,
 then use **Check live models**. Local chat discovery requires a healthy
-`GET /health` and a model advertised by `GET /v1/models`. Choose a model,
+`GET /health` and a model advertised by `GET /v1/models`. Router filters out
+known non-chat models, but the listing is only a list of candidates: it does
+not verify that a model can reply. Choose a model,
 confirm the discovered context limit (or enter a limit you have tested if the
 server does not advertise one), and set its public alias and concurrent lanes.
 Use up to 58 lowercase letters, digits, hyphens or underscores for the alias;
 start it with a letter or digit. If you change
 the server URL, provider, or API key, check live models again before saving.
-Before saving a local endpoint, Router rechecks `/health` and confirms that
-`/v1/models` still advertises the exact selected model.
+Before saving a local endpoint, Router rechecks `/health` and `/v1/models`,
+then sends the exact selected model one short non-streaming chat request. If
+the check cannot get a valid text reply, Router does not save the endpoint.
 For OpenAI, enter your API key before checking live models;
-Router verifies the key and model against `GET https://api.openai.com/v1/models`
-before saving. The key is stored in a private `openai-<alias>.key` file beside
+discovery reads `GET https://api.openai.com/v1/models` without sending a chat
+request. To save, explicitly allow one potentially billed text chat check for
+the selected model. Router requires that consent and a valid reply before
+saving. Consent is unchecked by default and applies only to one save attempt.
+The check uses a fixed prompt, sends no tools, and is limited to 8 seconds and up
+to 128 completion tokens for OpenAI (96 tokens for local servers). A slow or
+reasoning-only reply can be inconclusive: a failed check is not proof that the
+model never supports chat. OpenAI may bill the check even if the save fails.
+The key is stored in a private `openai-<alias>.key` file beside
 `config.yaml`, never in the config, status, or telemetry. The managed client
 grant gains `cloud_allowed: true` only when an OpenAI endpoint is present, and
 a credential reaches a cloud route only when it has `cloud_allowed` and lists
 that route in `allowed_routes`; an empty `allowed_routes` never includes one.
 The optional `auto` alias leaves cloud routes out. OpenAI use is billed by
-OpenAI. Router checks a cloud route with the authenticated model listing only,
-but **Probe capabilities** sends four small test requests that OpenAI bills.
+OpenAI. Background cloud health checks use the authenticated model listing
+only. Separately, **Probe capabilities** sends four test requests that OpenAI bills.
 Probes describe the upstream model; they do not configure the alias. Local
-aliases created here support non-streaming text chat only. The form writes routes and scoped client grants to
+aliases created here support non-streaming text chat only. Router uses the same
+bounded local text check to qualify the alias after restart. The form writes routes and scoped client grants to
 `config.yaml` only if that file still matches a generated managed config. It
 does not restart Router. The form is only available on the local console for
 initial setup, not behind an HTTPS proxy, with Manager launch, or with browser

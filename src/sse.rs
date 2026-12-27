@@ -804,7 +804,15 @@ fn normalize_event<'a>(
         }
         tools.absorb(&value)?;
     }
-    crate::audit::observe(&value, crate::audit::meaningful(&value, responses));
+    crate::audit::observe_frame(
+        &value,
+        crate::audit::meaningful(&value, responses),
+        if responses {
+            crate::audit::OutputShape::ResponsesEvent
+        } else {
+            crate::audit::OutputShape::ChatDelta
+        },
+    );
     if responses && value.get("type").and_then(Value::as_str) == Some("response.incomplete") {
         crate::audit::backend("incomplete");
     } else if responses && value.get("type").and_then(Value::as_str) == Some("response.completed") {

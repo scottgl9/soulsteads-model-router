@@ -40,11 +40,16 @@ route selected, attempt started/finished, first output, headers, rejected
 (including `no_serving_capacity`), repetition detected, and terminal — with
 request ID, alias/route, endpoint, and elapsed milliseconds. No prompt or
 response text is stored. Repetition detection hashes normalized 8-word output
-sequences in memory and flags a sequence repeated at least 3 times, which
-helps diagnose models that loop until they occupy route capacity.
+sequences in memory and flags a sequence repeated at least 3 times. For Chat
+Completions it follows words across streaming chunks; for Responses streams it
+checks the validated completed or incomplete response, not individual events
+or an optional tail. Buffered replies are checked too. For Responses reasoning,
+only validated summaries are checked. It keeps each choice, text part, and
+output channel separate and ignores tool arguments.
 `agent_loop_detected` flags a long passage (about 31 words) that also appears
-in the output for at least 3 different prompts within about 5 minutes. Only
-hashes are kept, and a retry or replay of the same prompt counts once.
+in the same output channel for at least 3 different prompts within about 5
+minutes. Visible text and reasoning count separately. Only hashes are kept,
+and a retry or replay of the same prompt counts once.
 
 The dashboard shows these events in **Live request telemetry** and refreshes
 status every 5 seconds while signed in and visible.

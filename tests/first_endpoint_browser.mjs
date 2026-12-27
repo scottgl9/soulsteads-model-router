@@ -25,7 +25,7 @@ try {
 
   const panel = page.getByRole("region", { name: "Model endpoints" });
   const button = name => panel.getByRole("button", { name, exact: true });
-  const model = panel.getByRole("combobox", { name: "Live model", exact: true });
+  const model = panel.getByRole("combobox", { name: /^(Live model|Listed model candidate)$/ });
   const provider = panel.getByRole("combobox", { name: "Provider", exact: true });
   const url = panel.getByLabel("Server URL"), context = panel.getByLabel("Context limit (tokens)");
   const status = panel.locator("#first-endpoint-status");
@@ -45,7 +45,48 @@ try {
     await page.waitForFunction(() => document.activeElement?.id === "first-endpoint-url");
     await url.fill(endpoint.base_url);
     await provider.selectOption("openai");
-    await panel.getByLabel("OpenAI API key").fill("fixture-only-not-an-api-key");
+    const cloudKey = panel.getByLabel("OpenAI API key");
+    const fixtureKey = variant => ["sk", "fixture", variant, "not-an-api-key"].join("-");
+    await cloudKey.fill(fixtureKey("only"));
+    const consent = panel.getByRole("checkbox", { name: /allow one potentially billed OpenAI text chat check/i });
+    const cloudModel = "gpt-4.1-mini";
+    const cloudRequests = [];
+    await page.route(`${path}**`, async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      cloudRequests.push(route.request().postDataJSON());
+      if (route.request().url() === discovery) return route.fulfill({ json: { live: true, healthy: true,
+        models: [{ id: cloudModel, context_limit: 8192 }, { id: "gpt-4o-mini", context_limit: 8192 }] } });
+      return route.fulfill({ status: 400, json: { error: "Synthetic save refusal" } });
+    });
+    await button("Check live models").click();
+    await model.selectOption(cloudModel);
+    assert.equal(await consent.count(), 1, "a cloud save needs separate cost consent");
+    assert.ok(await consent.isVisible());
+    assert.equal(await consent.isChecked(), false);
+    assert.ok(await button("Save endpoint").isDisabled());
+    await checkStatus.getByText(/not.*verif/i).waitFor();
+    const poll = await page.waitForResponse(response => response.url() === `${origin}/dashboard/status`);
+    assert.ok(poll.ok());
+    assert.equal(cloudRequests.length, 1, "discovery and a real polling interval do not request verification");
+    assert.equal(cloudRequests[0].probe, undefined);
+    assert.equal(cloudRequests[0].allow_billed_chat_check, undefined);
+    await consent.check();
+    await model.selectOption("gpt-4o-mini");
+    assert.equal(await consent.isChecked(), false);
+    await consent.check();
+    await cloudKey.fill(fixtureKey("changed"));
+    await button("Check live models").click();
+    await model.selectOption(cloudModel);
+    assert.equal(await consent.isChecked(), false);
+    await consent.check();
+    await button("Save endpoint").click();
+    await status.getByText("Synthetic save refusal", { exact: true }).waitFor();
+    assert.equal(cloudRequests.length, 3);
+    assert.deepEqual(cloudRequests[2], { alias: "gpt-4-1-mini", provider: "openai", base_url: "https://api.openai.com/v1",
+      api_key: fixtureKey("changed"), model: cloudModel, context_limit: 8192, lanes: 4,
+      allow_billed_chat_check: true });
+    assert.equal(await consent.isChecked(), false, "consent only covers one save attempt");
+    await page.unroute(`${path}**`);
     await provider.selectOption("local");
     assert.equal(await url.inputValue(), endpoint.base_url, "keep the local URL when switching provider and back");
     assert.equal(await panel.locator("#first-endpoint-api-key").inputValue(), "", "clear the cloud key when switching away");
@@ -76,7 +117,7 @@ try {
     await url.fill(endpoint.base_url);
     const discover = async () => {
       await button("Check live models").click();
-      await checkStatus.getByText(/1 live model found/).waitFor();
+      await checkStatus.getByText(/1 chat model candidate found.*not.*verif/i).waitFor();
       await model.selectOption(endpoint.model);
       await context.fill(String(endpoint.context_limit));
     };

@@ -31,7 +31,7 @@ MODEL = "qwen-fixture"
 
 @contextmanager
 def fixture_backend(*, complete_chat=False, on_chat=None, health_status=200,
-                    advertise=True, on_post=None):
+                    advertise=True, on_post=None, client_tokens=1):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
@@ -64,7 +64,9 @@ def fixture_backend(*, complete_chat=False, on_chat=None, health_status=200,
                 self.reply({}, 400)
                 return
             data = json.loads(self.rfile.read(length))
-            if data.get("model") != MODEL or data.get("max_tokens") != 1:
+            setup_check = complete_chat and data == {"model": MODEL, "stream": False, "max_tokens": 96,
+                                                      "messages": [{"role": "user", "content": "Reply with OK"}]}
+            if data.get("model") != MODEL or (data.get("max_tokens") != client_tokens and not setup_check):
                 self.reply({}, 400)
                 return
             if on_chat is not None:
