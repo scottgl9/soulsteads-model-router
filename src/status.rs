@@ -978,7 +978,7 @@ pub(super) fn make_runtime(
     previous: Option<&Arc<Runtime>>,
 ) -> Result<Arc<Runtime>, String> {
     let route_count = policy.routes.len();
-    let policy_digest = crate::audit_identity::digest(&policy.config);
+    let policy_digest = crate::audit_identity::loaded_digest(&policy);
     if let Some(old) = previous {
         let auth = if old.policy.config.routing_policies != policy.config.routing_policies {
             if old.auth.read().unwrap().snapshot != policy.key_snapshot {

@@ -760,6 +760,7 @@ fn routing_additions_policy_hash_scope_mode_version_text_and_reload_identity() {
         );
         let as_policy = |config| config::Policy {
             config,
+            generated_auto_alias: None,
             credentials: vec![],
             routes: vec![],
             matchers: vec![],
@@ -870,6 +871,7 @@ async fn routing_additions_prefilter_uses_effective_loaded_route_context() {
     route.context_limit = 1;
     let policy = config::Policy {
         config,
+        generated_auto_alias: None,
         credentials: vec![config::LoadedCredential {
             config: grants(),
             key: Some(b"synthetic-runtime-fixture-key-0123456789".to_vec()),
@@ -1108,6 +1110,7 @@ fn pin_runtime(policy: Value) -> (AppState, Arc<Runtime>) {
     };
     let policy = config::Policy {
         config,
+        generated_auto_alias: None,
         credentials: vec![
             loaded(grants(), b"synthetic-runtime-fixture-key-0123456789"),
             loaded(local_only, b"synthetic-runtime-fixture-key-9876543210"),

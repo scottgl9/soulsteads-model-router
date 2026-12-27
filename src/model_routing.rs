@@ -406,6 +406,7 @@ mod provenance_tests {
         .unwrap();
         let policy = config::Policy {
             config,
+            generated_auto_alias: None,
             credentials: vec![],
             routes: vec![],
             matchers: vec![],

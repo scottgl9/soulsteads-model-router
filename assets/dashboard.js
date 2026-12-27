@@ -377,6 +377,9 @@
       only_eligible: "Only eligible route",
       occupancy_rank: "Capacity ranking",
       affinity_tie: "Existing affinity broke the tie",
+      affinity_preferred: "Existing auto affinity preferred",
+      capacity_exhausted: "No compatible serving slot available",
+      capacity_changed: "Serving capacity changed during selection",
       priority_tie: "Configured priority broke the tie",
       rotation_tie: "Rotation broke the tie",
     };

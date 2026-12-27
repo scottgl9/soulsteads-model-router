@@ -284,6 +284,30 @@ pub(super) async fn forward_validated(
     let mut tried = Vec::new();
     let mut queue_started: Option<Instant> = None;
     let queue_wait = Duration::from_millis(runtime.queue_wait_ms.load(Ordering::Relaxed));
+    let direct_auto =
+        selection.is_none() && runtime.policy.generated_auto_alias.as_deref() == Some(alias_name);
+    let auto_error = |failure| {
+        let (code, message) = match failure {
+            SelectionFailure::Capacity => (
+                "no_serving_capacity",
+                "No compatible serving route has capacity",
+            ),
+            SelectionFailure::Unavailable => (
+                "no_compatible_serving_route",
+                "No compatible serving route is currently available",
+            ),
+            SelectionFailure::Changed => (
+                "serving_capacity_changed",
+                "Serving capacity changed; retry later",
+            ),
+            SelectionFailure::QueueExpired => {
+                ("capacity_queue_expired", "Capacity queue wait expired")
+            }
+        };
+        runtime.rejects.fetch_add(1, Ordering::Relaxed);
+        crate::audit::rejection(code);
+        json_error(StatusCode::SERVICE_UNAVAILABLE, code, message)
+    };
     let capacity_error = || {
         runtime.rejects.fetch_add(1, Ordering::Relaxed);
         crate::audit::rejection("no_serving_capacity");
@@ -327,80 +351,112 @@ pub(super) async fn forward_validated(
             ));
         }
         if queue_started.is_some_and(|since| since.elapsed() >= queue_wait) {
-            return Err(capacity_error());
+            return Err(if direct_auto {
+                auto_error(SelectionFailure::QueueExpired)
+            } else {
+                capacity_error()
+            });
         }
-        let selected = match select_route(
-            runtime,
-            RouteSelection {
-                alias_name,
-                alias,
-                stream,
-                required_context,
-                needs,
-                excluded: &tried,
-                affinity_key: affinity,
-                allowed_routes: &credential.allowed_routes,
-                cloud_allowed: credential.cloud_allowed,
-                queue_window: queue_started.map(|since| (since, queue_wait)),
-            },
-        ) {
-            Some(candidate) => candidate,
-            None => {
-                // Capacity queue: wait briefly for a slot instead of instant
-                // 503. Fairness jitter spreads retries by credential so one
-                // looping client does not win every freed slot.
-                let at_capacity = alias.routes.iter().any(|entry| {
-                    entry.enabled
-                        && (credential.allowed_routes.is_empty()
-                            || credential.allowed_routes.contains(&entry.route))
-                        && runtime
-                            .policy
-                            .routes
-                            .iter()
-                            .enumerate()
-                            .any(|(idx, route)| {
-                                route.config.name == entry.route
-                                    && cloud_route_permitted(
-                                        route.config.kind,
-                                        credential.cloud_allowed,
-                                        &credential.allowed_routes,
-                                    )
-                                    && route_ineligibility(
-                                        runtime,
-                                        idx,
-                                        stream,
-                                        required_context,
-                                        needs,
-                                    ) == Some("full")
-                            })
-                });
-                if tried.is_empty() && at_capacity && !queue_wait.is_zero() {
-                    let first_poll = queue_started.is_none();
-                    let since = *queue_started.get_or_insert_with(Instant::now);
-                    if let Some(left) = queue_wait
-                        .checked_sub(since.elapsed())
-                        .filter(|left| !left.is_zero())
-                    {
-                        if first_poll {
-                            crate::audit::rejection("queued_for_capacity");
-                        }
-                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                        use std::hash::{Hash, Hasher};
-                        credential.name.hash(&mut hasher);
-                        credential.class.hash(&mut hasher);
-                        let jitter = Duration::from_millis((hasher.finish() % 4) * 100);
-                        let pause = (Duration::from_millis(250) + jitter).min(left);
-                        // Never queue past the request's total deadline.
-                        let pause = policy
-                            .remaining(budget, started)
-                            .map_or(pause, |left| pause.min(left));
-                        tokio::time::sleep(pause).await;
-                        continue;
+        let selected =
+            match select_route(
+                runtime,
+                RouteSelection {
+                    alias_name,
+                    alias,
+                    stream,
+                    required_context,
+                    needs,
+                    excluded: &tried,
+                    affinity_key: affinity,
+                    allowed_routes: &credential.allowed_routes,
+                    cloud_allowed: credential.cloud_allowed,
+                    queue_window: queue_started.map(|since| (since, queue_wait)),
+                    direct_auto,
+                },
+            ) {
+                Ok(candidate) => candidate,
+                Err(failure) => {
+                    if direct_auto && policy.remaining(budget, started).is_none() {
+                        return Err(json_error(
+                            StatusCode::GATEWAY_TIMEOUT,
+                            "timeout_budget",
+                            "Request deadline exceeded",
+                        ));
                     }
+                    // Capacity queue: wait briefly for a slot instead of instant
+                    // 503. Fairness jitter spreads retries by credential so one
+                    // looping client does not win every freed slot.
+                    let at_capacity =
+                        if direct_auto {
+                            failure == SelectionFailure::Capacity
+                        } else {
+                            alias.routes.iter().any(|entry| {
+                                entry.enabled
+                                    && (credential.allowed_routes.is_empty()
+                                        || credential.allowed_routes.contains(&entry.route))
+                                    && runtime.policy.routes.iter().enumerate().any(
+                                        |(idx, route)| {
+                                            route.config.name == entry.route
+                                                && cloud_route_permitted(
+                                                    route.config.kind,
+                                                    credential.cloud_allowed,
+                                                    &credential.allowed_routes,
+                                                )
+                                                && route_ineligibility(
+                                                    runtime,
+                                                    idx,
+                                                    stream,
+                                                    required_context,
+                                                    needs,
+                                                ) == Some("full")
+                                        },
+                                    )
+                            })
+                        };
+                    if tried.is_empty() && at_capacity && !queue_wait.is_zero() {
+                        let first_poll = queue_started.is_none();
+                        let since = *queue_started.get_or_insert_with(Instant::now);
+                        if let Some(left) = queue_wait
+                            .checked_sub(since.elapsed())
+                            .filter(|left| !left.is_zero())
+                        {
+                            if first_poll {
+                                crate::audit::rejection("queued_for_capacity");
+                            }
+                            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                            use std::hash::{Hash, Hasher};
+                            credential.name.hash(&mut hasher);
+                            credential.class.hash(&mut hasher);
+                            let jitter = Duration::from_millis((hasher.finish() % 4) * 100);
+                            let pause = (Duration::from_millis(250) + jitter).min(left);
+                            // Never queue past the request's total deadline.
+                            let pause = policy
+                                .remaining(budget, started)
+                                .map_or(pause, |left| pause.min(left));
+                            tokio::time::sleep(pause).await;
+                            continue;
+                        }
+                    }
+                    return Err(last_failure.map_or_else(
+                        || {
+                            if direct_auto {
+                                // A capacity wait may finish during classification.
+                                let failure = if queue_started
+                                    .is_some_and(|since| since.elapsed() >= queue_wait)
+                                {
+                                    SelectionFailure::QueueExpired
+                                } else {
+                                    failure
+                                };
+                                auto_error(failure)
+                            } else {
+                                capacity_error()
+                            }
+                        },
+                        UpstreamFailure::response,
+                    ));
                 }
-                return Err(last_failure.map_or_else(capacity_error, UpstreamFailure::response));
-            }
-        };
+            };
         // Queueing only governs admission before the first attempt. Once
         // admitted, normal retry and total-deadline rules remain authoritative.
         queue_started = None;

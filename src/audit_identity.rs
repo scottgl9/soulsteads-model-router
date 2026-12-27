@@ -39,6 +39,21 @@ pub(crate) fn digest(config: &Config) -> String {
         Sha256::digest(serde_json::to_vec(&projection(config)).expect("nonsecret policy"))
     )
 }
+// The loaded policy contains provenance not represented by an explicit alias
+// with the same effective shape. Preserve unchanged digests for ordinary
+// policies while distinguishing generated auto's new affinity behavior.
+pub(crate) fn loaded_digest(policy: &crate::config::Policy) -> String {
+    if let Some(name) = &policy.generated_auto_alias {
+        let mut value = projection(&policy.config);
+        value["generated_auto_alias"] = json!(name);
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&value).expect("nonsecret policy"))
+        )
+    } else {
+        digest(&policy.config)
+    }
+}
 pub(crate) fn routing_status(config: &Config) -> Value {
     let policies: serde_json::Map<String, Value> = config
         .routing_policies

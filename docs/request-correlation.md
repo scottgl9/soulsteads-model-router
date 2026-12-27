@@ -61,3 +61,22 @@ Capacity queue: when no compatible route has a free slot, Router waits up to
 returns the 503 immediately; set it to opt in to queueing. Retry polling includes
 per-credential fairness jitter so one looping client does not win every freed
 slot. Queued waits appear in realtime telemetry as `queued_for_capacity`.
+
+For a **direct generated auto alias** with an existing affinity lease, Router
+first tries the same compatible, authorized and serving endpoint when a slot
+is available. If it is busy or ineligible, Router immediately tries the other
+compatible serving routes using existing occupancy, priority and rotation.
+It does not add paid routes or change explicit aliases (including an explicit
+alias using the auto name), routing-policy model pins or physical concurrency
+limits. Selection is a bounded observation of changing capacity, not a
+reservation of every backend slot.
+
+Direct generated-auto requests distinguish 503 `no_serving_capacity` (all
+currently eligible permits unavailable; they may be reserved by work,
+probes or quarantine, not necessarily active model work), `no_compatible_serving_route` (none currently
+authorized, compatible and serving), `serving_capacity_changed` (a race
+changed the bounded admission snapshot), and `capacity_queue_expired` (the
+opt-in wait budget ran out). Request-level validation retains specific
+context/capability errors, and the overall deadline still returns 504
+`timeout_budget`. These generic responses disclose no route or credential
+details. Existing explicit alias error contracts are unchanged.

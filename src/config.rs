@@ -1141,6 +1141,9 @@ pub struct LoadedMatcher {
 }
 pub struct Policy {
     pub config: Config,
+    // Loaded provenance, not a caller-controlled alias name. An explicit
+    // alias with the same name remains an ordinary configured alias.
+    pub generated_auto_alias: Option<String>,
     pub credentials: Vec<LoadedCredential>,
     pub routes: Vec<LoadedRoute>,
     pub matchers: Vec<LoadedMatcher>,
@@ -1468,7 +1471,10 @@ pub(crate) fn read(path: &Path) -> Result<Config, String> {
 }
 
 pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
-    if config.auto_alias.enabled && !config.aliases.contains_key(&config.auto_alias.name) {
+    let generated_auto_alias = (config.auto_alias.enabled
+        && !config.aliases.contains_key(&config.auto_alias.name))
+    .then(|| config.auto_alias.name.clone());
+    if generated_auto_alias.is_some() {
         let context = config.auto_alias.context_limit;
         // Cloud routes bill per request, so they are never picked implicitly:
         // route to them only through an alias that names them.
@@ -1487,8 +1493,9 @@ pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
         fitting.sort_by_key(|route| std::cmp::Reverse(route.safe_concurrency));
         // An alias may only stream when every one of its routes can.
         let streaming = fitting.iter().all(|route| route.streaming);
-        // Every route is a primary at the same priority, so selection balances
-        // across them by live occupancy and a failed attempt retries on the others.
+        // Every route is a primary at the same priority. Direct generated-auto
+        // requests prefer an eligible affinity lease, then use live occupancy
+        // across every compatible available route.
         let routes: Vec<AliasRoute> = fitting
             .into_iter()
             .map(|route| AliasRoute {
@@ -1985,6 +1992,7 @@ pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
     }
     Ok(Policy {
         config,
+        generated_auto_alias,
         credentials,
         routes,
         matchers,

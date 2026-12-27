@@ -198,7 +198,9 @@ fn validate_reload(current: &Policy, candidate: &Policy) -> Result<(), String> {
                 .credentials
                 .clone_from(&candidate.config.credentials);
         }
-        if expected != candidate.config {
+        if expected != candidate.config
+            || current.generated_auto_alias != candidate.generated_auto_alias
+        {
             return Err("reload routing policies separately from other configuration".into());
         }
         for (name, old) in &current.config.routing_policies {
