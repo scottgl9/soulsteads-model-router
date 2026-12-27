@@ -38,7 +38,7 @@ try {
   const button = name => panel.getByRole("button", { name, exact: true });
   const model = panel.getByRole("combobox", { name: /^(Live model|Listed model candidate)$/ });
   const provider = panel.getByRole("combobox", { name: "Provider", exact: true });
-  const url = panel.getByLabel("Server URL"), context = panel.getByLabel("Context limit (tokens)");
+  const url = panel.getByLabel("Server URL"), context = panel.getByLabel("Context limit (tokens)", { exact: true });
   const status = panel.locator("#first-endpoint-status");
   const checkStatus = panel.locator("#first-endpoint-discovery-status");
   const remove = button(`Remove ${endpoint.alias}`);
@@ -155,13 +155,14 @@ try {
     await page.unroute(discovery);
     await discover();
     await panel.getByLabel("Model alias").fill(endpoint.alias);
+    assert.ok(await panel.getByLabel("Also enable automatic model selection").isChecked());
 
     // Drop only the save acknowledgement, after the real config write.
     let written, posts = 0;
     await page.route(path, async route => {
       if (route.request().method() !== "POST") return route.continue();
       posts++;
-      assert.deepEqual(route.request().postDataJSON(), { ...endpoint, provider: "local", lanes: 1 });
+      assert.deepEqual(route.request().postDataJSON(), { ...endpoint, provider: "local", lanes: 1, enable_auto: true });
       assert.ok(await url.isDisabled(), "edit controls must be locked during save");
       written = (await route.fetch()).status();
       await route.abort();
@@ -203,6 +204,13 @@ try {
     await panel.getByRole("heading", { name: "Connect a local client" }).waitFor();
     assert.equal(await panel.locator("#first-endpoint-client-url").textContent(), fixture.client_base_url);
     assert.equal(await panel.getByText(/restart required/i).count(), 0);
+    await panel.getByText(/1 available, 0 busy, 0 unavailable/).waitFor();
+    await panel.getByLabel(/Offer auto to the setup client/).uncheck();
+    await panel.getByRole("button", { name: "Save auto settings" }).click();
+    await panel.locator("#first-endpoint-activation").getByText(/restart required/i).waitFor();
+    await panel.getByLabel(/Offer auto to the setup client/).check();
+    await panel.getByRole("button", { name: "Save auto settings" }).click();
+    await panel.getByText(/match the running configuration/i).waitFor();
     await chooseSection("Request telemetry");
     const search = page.getByRole("searchbox", { name: "Search recent events" });
     const telemetry = page.getByRole("region", { name: "Live request telemetry" });

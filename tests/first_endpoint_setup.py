@@ -18,7 +18,15 @@ from threading import Event, Lock, Thread
 import time
 from dashboard_http import MODEL, fixture_backend
 
-ORIGIN = "http://127.0.0.1:4012"
+def unused_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+INFERENCE_PORT = unused_port()
+DASHBOARD_PORT = unused_port()
+ORIGIN = f"http://127.0.0.1:{DASHBOARD_PORT}"
 FORM = "/dashboard/setup/endpoints"
 
 
@@ -38,7 +46,7 @@ def manage(path, payload, cookie=None):
     if cookie:
         headers["Cookie"] = cookie
     for _ in range(25):
-        response = request(4012, path, "POST", payload, headers)
+        response = request(DASHBOARD_PORT, path, "POST", payload, headers)
         if response[0] != 429:
             return response
         time.sleep(0.1)
@@ -49,7 +57,7 @@ def manage(path, payload, cookie=None):
 def start(binary, directory, *, onboarding=True, termination=signal.SIGINT):
     env = dict(os.environ)
     env.pop("SOULSTEADS_ROUTER_DASHBOARD_AUTH", None)
-    env.update(SOULSTEADS_ROUTER_DASHBOARD_PORT="4012",
+    env.update(SOULSTEADS_ROUTER_DASHBOARD_PORT=str(DASHBOARD_PORT),
                SOULSTEADS_ROUTER_DASHBOARD_STATE_DIR=str(directory / "dashboard"),
                SOULSTEADS_ROUTER_FIRST_ENDPOINT="1" if onboarding else "0")
     with subprocess.Popen(
@@ -61,7 +69,7 @@ def start(binary, directory, *, onboarding=True, termination=signal.SIGINT):
                 if child.poll() is not None:
                     raise AssertionError(child.stderr.read().decode())
                 try:
-                    if request(4012, "/dashboard")[0] == 200:
+                    if request(DASHBOARD_PORT, "/dashboard")[0] == 200:
                         break
                 except (ConnectionRefusedError, ConnectionResetError):
                     pass
@@ -81,7 +89,7 @@ def start(binary, directory, *, onboarding=True, termination=signal.SIGINT):
         assert not (directory / "config.yaml.policy.sock").exists(), "policy control socket must be cleaned up"
 
 
-def catalog(key, port=4011):
+def catalog(key, port=INFERENCE_PORT):
     status, _, data = request(port, "/v1/models", headers={"Authorization": f"Bearer {key}"})
     assert status == 200
     return [item["id"] for item in json.loads(data)["data"]]
@@ -245,7 +253,7 @@ def local_chat_compatibility(cookie, config, endpoint):
                 outcomes[model] = (status, config.read_bytes() == before, deepcopy(calls))
                 assert b"synthetic private backend diagnostic" not in data
                 if status == 201:
-                    assert request(4012, FORM, "DELETE", {"alias": alias}, owner)[0] == 204
+                    assert request(DASHBOARD_PORT, FORM, "DELETE", {"alias": alias}, owner)[0] == 204
                 assert config.read_bytes() == before
         finally:
             server.shutdown()
@@ -312,11 +320,11 @@ def discovery_and_save_share_check_budget(cookie, config, endpoint):
         headers = {"Origin": ORIGIN, "Cookie": cookie}
         before = config.read_bytes()
         try:
-            first = pool.submit(request, 4012, discover, "POST", url, headers)
-            second = pool.submit(request, 4012, FORM, "POST", save, headers)
+            first = pool.submit(request, DASHBOARD_PORT, discover, "POST", url, headers)
+            second = pool.submit(request, DASHBOARD_PORT, FORM, "POST", save, headers)
             assert held.wait(3), "one discovery and one save should occupy both check slots"
             try:
-                excess = [request(4012, path, "POST", body, headers)[0]
+                excess = [request(DASHBOARD_PORT, path, "POST", body, headers)[0]
                           for path, body in [(discover, url), (FORM, save)]]
                 with lock:
                     calls_while_held = sorted(calls)
@@ -326,7 +334,7 @@ def discovery_and_save_share_check_budget(cookie, config, endpoint):
                 excess, calls_while_held,
             )
             assert (first.result(timeout=5)[0], second.result(timeout=5)[0]) == (200, 400)
-            assert request(4012, discover, "POST", url, headers)[0] == 200
+            assert request(DASHBOARD_PORT, discover, "POST", url, headers)[0] == 200
             assert config.read_bytes() == before
         finally:
             release.set()
@@ -357,7 +365,7 @@ def run(binary, parent, port):
                              capture_output=True, timeout=10)
     assert refused.returncode != 0 and not list(victim.iterdir())
     state.parent.unlink()
-    subprocess.run([binary, "setup", "init"], env=status_env, check=True, capture_output=True, timeout=10)
+    subprocess.run([binary, "setup", "init", "--port", str(INFERENCE_PORT)], env=status_env, check=True, capture_output=True, timeout=10)
     assert (home / ".soulsteads").stat().st_mode & 0o777 == 0o700
     config = state / "config.yaml"
     assert config.is_file(), "setup init must generate the normal config.yaml"
@@ -388,8 +396,8 @@ def run(binary, parent, port):
         assert json.loads(status.stdout)
     with start(binary, state):
         assert catalog(key) == []
-        assert request(4011, "/v1/models")[0] == 401
-        assert request(4011, FORM, "POST", endpoint)[0] == 404
+        assert request(INFERENCE_PORT, "/v1/models")[0] == 401
+        assert request(INFERENCE_PORT, FORM, "POST", endpoint)[0] == 404
         assert manage(FORM, endpoint)[0] == 401
         code = (state / "dashboard" / "setup-code").read_text().strip()
         status, headers, _ = manage("/dashboard/setup", account | {"code": code})
@@ -397,13 +405,13 @@ def run(binary, parent, port):
         cookie = headers["Set-Cookie"].split(";", 1)[0]
         discovery_readiness(cookie)
         h = {"Cookie": cookie}
-        assert b"data-first-endpoint" in request(4012, "/dashboard", headers=h)[2]
-        assert json.loads(request(4012, FORM, headers=h)[2]) == {
-            "can_save": True, "endpoints": [], "pending_restart": False,
-            "client_base_url": "http://127.0.0.1:4011/v1",
-        }
-        assert request(4012, FORM, "POST", endpoint, h | {"Origin": "https://other.invalid"})[0] == 403
-        assert request(4012, FORM, "POST", endpoint, {
+        assert b"data-first-endpoint" in request(DASHBOARD_PORT, "/dashboard", headers=h)[2]
+        first_status = json.loads(request(DASHBOARD_PORT, FORM, headers=h)[2])
+        assert first_status["can_save"] and not first_status["endpoints"] and not first_status["pending_restart"]
+        assert first_status["client_base_url"] == f"http://127.0.0.1:{INFERENCE_PORT}/v1"
+        assert first_status["auto"]["context_limit"] is None and first_status["active_auto"] is None
+        assert request(DASHBOARD_PORT, FORM, "POST", endpoint, h | {"Origin": "https://other.invalid"})[0] == 403
+        assert request(DASHBOARD_PORT, FORM, "POST", endpoint, {
             "Origin": ORIGIN, "Authorization": f"Bearer {key}",
         })[0] == 401
         assert manage(FORM, endpoint | {"base_url": "http://outside.example:8080/v1"}, cookie)[0] == 400
@@ -420,14 +428,14 @@ def run(binary, parent, port):
         assert saved != initial_policy and config.stat().st_mode & 0o777 == 0o600
         assert check("--check-config").returncode == 0
         assert check("reload").returncode != 0, "route and credential changes still require restart"
-        assert json.loads(request(4012, FORM, headers={"Cookie": cookie})[2])["pending_restart"] is True
+        assert json.loads(request(DASHBOARD_PORT, FORM, headers={"Cookie": cookie})[2])["pending_restart"] is True
         assert manage(FORM, endpoint, cookie)[0] == 409, "duplicate alias"
         assert config.read_bytes() == saved
         longest_alias = "x" * 58
         assert manage(FORM, endpoint | {"alias": longest_alias}, cookie)[0] == 201
         assert check("--check-config").returncode == 0
         owner = {"Cookie": cookie, "Origin": ORIGIN}
-        assert request(4012, FORM, "DELETE", {"alias": longest_alias}, owner)[0] == 204
+        assert request(DASHBOARD_PORT, FORM, "DELETE", {"alias": longest_alias}, owner)[0] == 204
         assert config.read_bytes() == saved, "removal restores the previous managed config"
         local_save_rechecks_live_model(cookie, config, endpoint)
         local_chat_compatibility(cookie, config, endpoint)
@@ -440,7 +448,7 @@ def run(binary, parent, port):
         assert key_file.read_text().strip() == key
         assert catalog(key) == [endpoint["alias"]]
         for _ in range(50):
-            status, _, body = request(4011, "/v1/chat/completions", "POST",
+            status, _, body = request(INFERENCE_PORT, "/v1/chat/completions", "POST",
                 {"model": endpoint["alias"], "max_tokens": 16, "messages":[{"role":"user","content":"Hi"}]},
                 {"Authorization": f"Bearer {key}"})
             if status == 200:
@@ -453,20 +461,20 @@ def run(binary, parent, port):
         status, headers, _ = manage("/dashboard/login", account)
         assert status == 204
         cookie = headers["Set-Cookie"].split(";", 1)[0]
-        assert b"data-first-endpoint" in request(4012, "/dashboard", headers={"Cookie": cookie})[2]
-        setup = json.loads(request(4012, FORM, headers={"Cookie": cookie})[2])
+        assert b"data-first-endpoint" in request(DASHBOARD_PORT, "/dashboard", headers={"Cookie": cookie})[2]
+        setup = json.loads(request(DASHBOARD_PORT, FORM, headers={"Cookie": cookie})[2])
         assert setup["pending_restart"] is False
         assert [item["alias"] for item in setup["endpoints"]] == [endpoint["alias"]]
         assert manage(FORM, endpoint, cookie)[0] == 409
-        assert request(4012, FORM, "DELETE", {"alias": endpoint["alias"]}, {"Cookie": cookie, "Origin": ORIGIN})[0] == 204
-        setup = json.loads(request(4012, FORM, headers={"Cookie": cookie})[2])
+        assert request(DASHBOARD_PORT, FORM, "DELETE", {"alias": endpoint["alias"]}, {"Cookie": cookie, "Origin": ORIGIN})[0] == 204
+        setup = json.loads(request(DASHBOARD_PORT, FORM, headers={"Cookie": cookie})[2])
         assert setup["pending_restart"] is True and setup["endpoints"] == []
         assert catalog(key) == [endpoint["alias"]], "removal is not active until restart"
     with start(binary, state):
         assert catalog(key) == []
 
     state = parent / "soulsteads-router"
-    cli("init", state)
+    cli("init", state, "--port", INFERENCE_PORT)
     config = state / "config.yaml"
     before = config.read_bytes()
     with contextlib.ExitStack() as stack:
@@ -567,7 +575,7 @@ def run_online_cli(binary, parent, upstream_port):
         cookie = headers["Set-Cookie"].split(";", 1)[0]
         status, _, body = manage(FORM + "/discover", {"base_url": client_origin}, cookie)
         assert status == 400 and b"separate from Router" in body
-        data = json.loads(request(4012, FORM, headers={"Cookie": cookie})[2])
+        data = json.loads(request(DASHBOARD_PORT, FORM, headers={"Cookie": cookie})[2])
         assert data["client_base_url"] == client_origin and data["pending_restart"] is False
         for _ in range(50):
             status, _, body = request(inference_port, "/v1/chat/completions", "POST", {
@@ -581,6 +589,132 @@ def run_online_cli(binary, parent, upstream_port):
         else:
             raise AssertionError("online CLI endpoint never served chat")
     print("PASS: live CLI discovery and one-step setup, private defaults, custom listener and first reply")
+
+
+@contextlib.contextmanager
+def auto_backend(model):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def reply(self, data, status=200, content_type="application/json"):
+            body = data if isinstance(data, bytes) else json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/health":
+                return self.reply({}, 200 if self.server.ready else 503)
+            if self.path == "/v1/models":
+                return self.reply({"data": [{"id": model, "max_model_len": 8192}]})
+            self.reply({}, 404)
+
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert self.path == "/v1/chat/completions" and data["model"] == model
+            prompt = data["messages"][-1]["content"]
+            if prompt.startswith("fixture-client-"):
+                self.server.attempts.append(prompt)
+            if not self.server.ready:
+                return self.reply({}, 503)
+            if data.get("stream"):
+                frames = [
+                    {"model": model, "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {"content": model}, "finish_reason": None}]},
+                    {"model": model, "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                ]
+                sse = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames) + "data: [DONE]\n\n"
+                return self.reply(sse.encode(), content_type="text/event-stream")
+            message = {"role": "assistant", "content": model}
+            finish = "stop"
+            if "tools" in data:
+                message = {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "fixture-ping", "type": "function",
+                     "function": {"name": "ping", "arguments": "{}"}},
+                ]}
+                finish = "tool_calls"
+            self.reply({"id": "fixture-chat", "model": model, "object": "chat.completion", "created": 1,
+                        "choices": [{"index": 0, "finish_reason": finish, "message": message}],
+                        "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5}})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.ready = True
+        server.attempts = []
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def run_auto_pool(binary, parent):
+    state = parent / "auto"
+    port = unused_port()
+    with auto_backend("fixture-one") as first, auto_backend("fixture-two") as second:
+        urls = [f"http://127.0.0.1:{s.server_port}" for s in (first, second)]
+        options = ["--directory", state, "--port", str(port), "--stream", "--tools"]
+        second.ready = False
+        failed = subprocess.run([binary, "setup", "auto", *urls, *options],
+                                capture_output=True, text=True, timeout=25)
+        assert failed.returncode != 0 and not state.exists(), failed.stderr
+        second.ready = True
+        subprocess.run([binary, "setup", "auto", *urls, *options],
+                       check=True, capture_output=True, timeout=25)
+        config = state / "config.yaml"
+        key = (state / "client.key").read_text().strip()
+        policy = json.loads(config.read_bytes())
+        assert policy["auto_alias"] == {"enabled": True, "context_limit": 8192, "tools": True}
+        assert set(policy["credentials"][0]["aliases"]) == {"local-1", "local-2", "auto"}
+        # The normal policy's shortest refresh interval bounds this failure and recovery check.
+        policy["refresh_seconds"] = 30
+        config.write_text(json.dumps(policy))
+        headers = {"Authorization": f"Bearer {key}", "x-soulsteads-router-session": "auto-fixture-affinity"}
+
+        def chat(prompt, **settings):
+            return request(port, "/v1/chat/completions", "POST", {
+                "model": "auto", "max_tokens": 16, "messages": [{"role": "user", "content": prompt}],
+            } | settings, headers)
+
+        def wait_serving(routes):
+            deadline = time.monotonic() + 38
+            states = {}
+            while time.monotonic() < deadline:
+                result = subprocess.run([binary, "status", config, "--json"],
+                                        capture_output=True, text=True, timeout=5)
+                if result.returncode == 0:
+                    states = {name: item["state"] for name, item in json.loads(result.stdout)["routes"].items()}
+                    if {name for name, value in states.items() if value == "serving"} == routes:
+                        return
+                time.sleep(0.2)
+            raise AssertionError(f"Expected {routes} serving, saw {states}")
+
+        with start(binary, state):
+            wait_serving({"setup-local-1", "setup-local-2"})
+            assert sorted(catalog(key, port)) == ["auto", "local-1", "local-2"]
+            prompt = "fixture-client-first"
+            status, _, body = chat(prompt)
+            assert status == 200, body
+            preferred = first if prompt in first.attempts else second
+            remaining = second if preferred is first else first
+            remaining_route = "setup-local-2" if preferred is first else "setup-local-1"
+            preferred.ready = False
+            prompt = "fixture-client-failover"
+            status, headers_out, body = chat(prompt, stream=True)
+            assert status == 200 and headers_out.get_content_type() == "text/event-stream", body
+            assert b"[DONE]" in body and prompt in remaining.attempts, body
+            wait_serving({remaining_route})
+            tool = {"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}
+            status, _, body = chat("fixture-client-tool", tools=[tool], tool_choice="required")
+            assert status == 200 and json.loads(body)["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "ping"
+            preferred.ready = True
+            wait_serving({"setup-local-1", "setup-local-2"})
+        print("PASS: auto pools verified streaming/tool routes and fails over and recovers without a restart")
 
 
 def run_browser(binary, parent, port):
@@ -610,7 +744,7 @@ def run_browser(binary, parent, port):
         browser("save", account | {"code": code, "endpoint": endpoint})
         assert catalog(key, inference_port) == []
     with start(binary, state):
-        assert catalog(key, inference_port) == [endpoint["alias"]]
+        assert sorted(catalog(key, inference_port)) == sorted([endpoint["alias"], "auto"])
         for _ in range(50):
             status, headers, _ = request(inference_port, "/v1/chat/completions", "POST",
                 {"model": endpoint["alias"], "max_tokens": 16, "messages": [{"role": "user", "content": "Hi"}]},
@@ -642,5 +776,6 @@ if __name__ == "__main__":
         parent = Path(directory).resolve()
         run(binary, parent, first)
         run_online_cli(binary, parent, first)
+        run_auto_pool(binary, parent)
         if args.browser:
             run_browser(binary, parent, first)

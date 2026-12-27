@@ -48,6 +48,53 @@ soulsteads-router setup discover http://127.0.0.1:8000
 soulsteads-router setup connect http://127.0.0.1:8000 --model YOUR_MODEL_ID --context 8192
 ```
 
+## Route requests automatically
+
+With two or more local or Tailnet model servers running, point one setup
+command at their addresses.
+
+```bash
+soulsteads-router setup auto http://127.0.0.1:8000 http://127.0.0.1:8001
+```
+
+Each URL must list a single chat candidate. Router verifies text chat on
+every server before writing a new configuration and probes streaming.
+Use `--stream` to require a verified stream on every server, or `--tools`
+to enable tool requests on servers that pass a function call check. With
+`--tools`, at least one eligible server must pass. The model ID for
+clients is `auto`. Run the printed startup command, then check **Routes**
+or **Automatic model selection** in the console.
+
+The default auto context limit is the lower of 32,768 tokens and the
+smallest configured local context. Set `--context` to use a different
+limit. Routes that cannot fit the selected context stay available through
+their own aliases. Auto sends text requests to compatible, authorized
+local routes based on current health and available capacity. Streaming is
+available when every participating route supports it. Tool requests use
+only compatible tool-enabled routes. Cloud routes remain outside this pool.
+
+For additional endpoints, or a server with several models, connect the
+first endpoint and append each explicit selection. The default config is
+`$HOME/.soulsteads/router/config.yaml`. Pass `--directory` to each
+`connect` when using a custom directory.
+
+```bash
+soulsteads-router setup connect http://127.0.0.1:8000 --model FIRST_MODEL --stream
+soulsteads-router setup connect http://127.0.0.1:8001 --model SECOND_MODEL --stream --append --alias second
+soulsteads-router setup auto
+```
+
+An existing managed config can stage auto with `setup auto DIR`. To
+withdraw the auto alias, run `setup auto DIR --disable`. Restart after
+either change. Existing endpoint aliases and the setup key remain usable.
+
+An alias in `/v1/models` is configured for the client. **Automatic model
+selection** distinguishes available, busy and unavailable backends. Router
+skips unavailable backends and can retry an eligible alternative before
+delivering a response. Once a stream has started, a later interruption is
+reported to the client. Recovered servers rejoin after health and serving
+checks pass.
+
 ## Use the web console
 
 You can start the console with an empty model catalog and add a backend
@@ -91,6 +138,10 @@ the server URL, provider, or API key, check live models again before saving.
 Before saving a local endpoint, Router rechecks `/health` and `/v1/models`,
 then sends the exact selected model one short non-streaming chat request. If
 the check cannot get a valid text reply, Router does not save the endpoint.
+Select **Verify and enable text streaming** or **Verify and enable tool calls**
+for the capabilities you plan to use. The first local endpoint enables
+automatic model selection when that box is selected. Use **Automatic model
+selection** to change the auto context limit or disable the alias after setup.
 For OpenAI, enter your API key before checking live models;
 discovery reads `GET https://api.openai.com/v1/models` without sending a chat
 request. To save, explicitly allow one potentially billed text chat check for
@@ -108,9 +159,10 @@ that route in `allowed_routes`; an empty `allowed_routes` never includes one.
 The optional `auto` alias leaves cloud routes out. OpenAI use is billed by
 OpenAI. Background cloud health checks use the authenticated model listing
 only. Separately, **Probe capabilities** sends four test requests that OpenAI bills.
-Probes describe the upstream model; they do not configure the alias. Local
-aliases created here support non-streaming text chat only. Router uses the same
-bounded local text check to qualify the alias after restart. The form writes routes and scoped client grants to
+The explicit local capability options allow Router to save a streaming or
+tool-enabled alias after a successful check. The local streaming check has
+a 12-second deadline and a 256-token budget. Router checks the opted-in
+capabilities again during serving qualification. The form writes routes and scoped client grants to
 `config.yaml` only if that file still matches a generated managed config. It
 does not restart Router. The form is only available on the local console for
 initial setup, not behind an HTTPS proxy, with Manager launch, or with browser

@@ -724,6 +724,7 @@ const CLI_HELP: &str = "Route OpenAI-compatible requests across your own inferen
   soulsteads-router setup init [DIR] [--port PORT]
   soulsteads-router setup discover BASE_URL
   soulsteads-router setup connect BASE_URL [OPTIONS]
+  soulsteads-router setup auto [DIR | BASE_URL ...] [OPTIONS]
   soulsteads-router setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT
   soulsteads-router <keys|routing|service|hindsight|codex|copilot> ...
   soulsteads-router --help

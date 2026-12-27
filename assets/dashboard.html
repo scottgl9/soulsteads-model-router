@@ -116,8 +116,21 @@
       <div id="first-endpoint-client" class="section-note" hidden>
         <h3>Connect a local client</h3>
         <p>Use <code id="first-endpoint-client-url"></code> and a saved alias as the model ID. The inference key is in <code>client.key</code> beside <code>config.yaml</code>. Check <strong>Routes</strong> for current readiness.</p>
-        <p>For a local alias in Agent Harness or Messaging, choose OpenAI-compatible Chat Completions with tools and streaming turned off.</p>
+        <p>For Agent Harness or Messaging, choose OpenAI-compatible Chat Completions. Enable streaming or tools in clients that use a matching verified alias.</p>
       </div>
+      <form id="first-endpoint-auto-form" class="endpoint-saved" hidden>
+        <h3>Automatic model selection</h3>
+        <p id="first-endpoint-auto-status" class="section-note" role="status"></p>
+        <fieldset id="first-endpoint-auto-fields" disabled>
+          <div class="endpoint-grid">
+            <label><input id="first-endpoint-auto-enabled" type="checkbox"> Offer <code>auto</code> to the setup client</label>
+            <div><label for="first-endpoint-auto-context">Auto context limit (tokens)</label>
+              <input id="first-endpoint-auto-context" type="number" min="256" max="2000000" required>
+              <small>Only local endpoints that fit this context can participate.</small></div>
+          </div>
+          <button type="submit">Save auto settings</button>
+        </fieldset>
+      </form>
       <form id="first-endpoint-form" hidden>
         <ol class="endpoint-steps" aria-label="Endpoint configuration steps">
           <li data-endpoint-step="connect"><span aria-hidden="true">1</span><strong>Connect server</strong><small>Discover models</small></li>
@@ -142,7 +155,7 @@
               <input id="first-endpoint-api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-…">
             </div>
           </div>
-          <p id="first-endpoint-local-help" class="section-note">Local discovery checks <code>GET /health</code> and <code>GET /v1/models</code>. Saving requires one short text chat check. This setup creates local aliases for non-streaming text chat only, even if the upstream model supports more.</p>
+          <p id="first-endpoint-local-help" class="section-note">Local discovery checks <code>GET /health</code> and <code>GET /v1/models</code>. Saving checks the selected model. Local aliases default to non-streaming text chat. Select streaming or tools to verify those capabilities as well.</p>
           <p id="first-endpoint-cloud-help" class="section-note" hidden>Discovery only reads OpenAI’s model list. Saving requires consent to one short text chat check that OpenAI may bill. The key is saved in a private file on the Router host, not in the config or status. Probe capabilities is optional and sends four separate test requests that OpenAI bills. Cloud routes require an explicit credential grant and are not used by <code>auto</code>.</p>
           <button id="first-endpoint-discover" type="button">Check live models</button>
           <p id="first-endpoint-discovery-status" class="section-note" role="status"></p>
@@ -158,6 +171,11 @@
             <div><label for="first-endpoint-lanes">Concurrent lanes</label>
               <input id="first-endpoint-lanes" name="lanes" type="number" min="1" max="64" value="1" required>
               <small>Maximum simultaneous requests to this endpoint.</small></div>
+            <div id="first-endpoint-local-capabilities">
+              <label><input id="first-endpoint-stream" type="checkbox"> Verify and enable text streaming</label>
+              <label><input id="first-endpoint-tools" type="checkbox"> Verify and enable tool calls</label>
+              <label id="first-endpoint-first-auto-wrap" hidden><input id="first-endpoint-first-auto" type="checkbox" checked> Also enable automatic model selection</label>
+            </div>
             <div id="first-endpoint-billed-check-wrap" hidden>
               <label><input id="first-endpoint-billed-check" type="checkbox" disabled> Allow one potentially billed OpenAI text chat check for this model</label>
             </div>

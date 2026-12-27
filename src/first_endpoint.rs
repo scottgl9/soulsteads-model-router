@@ -2,6 +2,7 @@
 use crate::{config, dashboard_accounts::random_token};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     ffi::{CStr, CString},
@@ -26,7 +27,10 @@ const SETUP_USAGE: &str = "Usage:
   soulsteads-router setup init [DIR] [--port PORT]
   soulsteads-router setup discover BASE_URL
   soulsteads-router setup connect BASE_URL [--directory DIR] [--model MODEL]
-      [--alias ALIAS] [--context TOKENS] [--lanes COUNT] [--port PORT]
+      [--alias ALIAS] [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools] [--append]
+  soulsteads-router setup auto BASE_URL [BASE_URL ...] [--directory DIR]
+      [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools]
+  soulsteads-router setup auto [DIR] [--context TOKENS | --disable]
   soulsteads-router setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT";
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -40,6 +44,12 @@ pub(super) struct FirstEndpoint {
     pub(super) context_limit: u32,
     #[serde(default = "default_lanes")]
     pub(super) lanes: usize,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) streaming: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) tools: bool,
+    #[serde(default, skip_serializing)]
+    pub(super) enable_auto: bool,
     #[serde(default, skip_serializing)]
     pub(super) api_key: Option<String>,
     #[serde(default, skip_serializing)]
@@ -47,6 +57,9 @@ pub(super) struct FirstEndpoint {
     // Set only by the writer after a browser chat check, never by JSON input.
     #[serde(skip)]
     local_chat_verified: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !value
 }
 fn default_provider() -> String {
     "local".into()
@@ -166,9 +179,25 @@ fn write_new(dir: &File, name: &CStr, bytes: &[u8]) -> io::Result<File> {
 struct ManagedSetup {
     port: u16,
     endpoints: Vec<FirstEndpoint>,
+    auto_context: Option<u32>,
 }
 
-fn policy(dir: &Path, port: u16, endpoints: &[FirstEndpoint]) -> io::Result<Vec<u8>> {
+impl ManagedSetup {
+    fn auto_candidates(&self, context: u32) -> impl Iterator<Item = &FirstEndpoint> {
+        self.endpoints.iter().filter(move |endpoint| {
+            endpoint.provider == "local" && endpoint.context_limit >= context
+        })
+    }
+
+    fn recommended_auto_context(&self) -> Option<u32> {
+        self.auto_candidates(256)
+            .map(|endpoint| endpoint.context_limit)
+            .min()
+            .map(|limit| limit.min(32_768))
+    }
+}
+
+fn policy(dir: &Path, managed: &ManagedSetup) -> io::Result<Vec<u8>> {
     let key = dir.join("client.key");
     let key = key
         .to_str()
@@ -177,9 +206,9 @@ fn policy(dir: &Path, port: u16, endpoints: &[FirstEndpoint]) -> io::Result<Vec<
     let mut aliases = serde_json::Map::new();
     let mut allowed_routes = Vec::new();
     let mut allowed_aliases = Vec::new();
-    for e in endpoints {
+    for e in &managed.endpoints {
         validate(e)?;
-        if points_to_loopback_port(&e.base_url, port) {
+        if points_to_loopback_port(&e.base_url, managed.port) {
             return Err(invalid(
                 "Choose an upstream separate from the Router listener",
             ));
@@ -213,15 +242,20 @@ fn policy(dir: &Path, port: u16, endpoints: &[FirstEndpoint]) -> io::Result<Vec<
             } else {
                 OFFLINE_LOCAL_TEXT_ADAPTER
             };
+            let capabilities = if e.tools {
+                vec!["text", "tools"]
+            } else {
+                vec!["text"]
+            };
             routes.push(json!({
                 "name":route, "kind":"local", "base_url":e.base_url, "model":e.model,
                 "safe_concurrency":e.lanes, "context_limit":e.context_limit, "adapter_version":adapter,
-                "capabilities":["text"], "streaming":false, "enabled":true
+                "capabilities":capabilities, "streaming":e.streaming, "enabled":true
             }));
             aliases.insert(
                 e.alias.clone(),
                 json!({
-                    "context_limit":e.context_limit, "capabilities":["text"], "streaming":false,
+                    "context_limit":e.context_limit, "capabilities":capabilities, "streaming":e.streaming,
                     "routes":[{"route":route, "priority":10}]
                 }),
             );
@@ -229,15 +263,36 @@ fn policy(dir: &Path, port: u16, endpoints: &[FirstEndpoint]) -> io::Result<Vec<
         allowed_routes.push(json!(route));
         allowed_aliases.push(json!(e.alias));
     }
+    if let Some(context) = managed.auto_context {
+        if aliases.contains_key("auto") {
+            return Err(invalid(
+                "The auto alias is already in use by a saved endpoint.",
+            ));
+        }
+        if !(256..=2_000_000).contains(&context)
+            || managed.auto_candidates(context).next().is_none()
+        {
+            return Err(invalid(
+                "Auto requires a local text endpoint that fits the context limit. Add a replacement or disable auto first.",
+            ));
+        }
+        allowed_aliases.push(json!("auto"));
+    }
     let mut credential = json!({"name":"setup-client", "key_file":key, "aliases":allowed_aliases, "allowed_routes":allowed_routes, "class":"interactive", "operator":false});
-    if endpoints.iter().any(|e| e.provider == "openai") {
+    if managed.endpoints.iter().any(|e| e.provider == "openai") {
         credential["cloud_allowed"] = json!(true);
     }
-    let value = json!({
-        "bind": "127.0.0.1", "listener_mode": "loopback", "port": port,
+    let mut value = json!({
+        "bind": "127.0.0.1", "listener_mode": "loopback", "port": managed.port,
         "credentials": [credential],
         "routes": routes, "aliases": aliases
     });
+    if let Some(context) = managed.auto_context {
+        value["auto_alias"] = json!({"enabled":true,"context_limit":context});
+        if managed.auto_candidates(context).any(|e| e.tools) {
+            value["auto_alias"]["tools"] = json!(true);
+        }
+    }
     let mut bytes = serde_json::to_vec_pretty(&value)?;
     bytes.push(b'\n');
     Ok(bytes)
@@ -301,19 +356,40 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
                 .and_then(|v| v.as_u64())
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(1),
+            streaming: route["kind"].as_str() == Some("local")
+                && route["streaming"].as_bool() == Some(true),
+            tools: route["kind"].as_str() == Some("local")
+                && route["capabilities"]
+                    .as_array()
+                    .is_some_and(|values| values.iter().any(|value| value == "tools")),
+            enable_auto: false,
             api_key: None,
             allow_billed_chat_check: false,
             local_chat_verified: route["adapter_version"].as_str()
                 == Some(VERIFIED_LOCAL_TEXT_ADAPTER),
         });
     }
+    let auto_context = value
+        .get("auto_alias")
+        .map(|auto| {
+            auto["context_limit"]
+                .as_u64()
+                .and_then(|limit| u32::try_from(limit).ok())
+                .ok_or_else(conflict)
+        })
+        .transpose()?;
+    let managed = ManagedSetup {
+        port,
+        endpoints,
+        auto_context,
+    };
     // Accept only configs this setup flow generated (including the legacy
     // single local-server route), never arbitrary operator config.
-    if bytes == policy(dir, port, &endpoints)? {
-        return Ok(ManagedSetup { port, endpoints });
+    if bytes == policy(dir, &managed)? {
+        return Ok(managed);
     }
-    if endpoints.len() == 1 && port == ROUTER_PORT {
-        let e = &endpoints[0];
+    if managed.endpoints.len() == 1 && port == ROUTER_PORT && auto_context.is_none() {
+        let e = &managed.endpoints[0];
         let key = dir.join("client.key");
         let key = key
             .to_str()
@@ -327,7 +403,7 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
         let mut legacy_bytes = serde_json::to_vec_pretty(&legacy)?;
         legacy_bytes.push(b'\n');
         if bytes == legacy_bytes {
-            return Ok(ManagedSetup { port, endpoints });
+            return Ok(managed);
         }
     }
     Err(conflict())
@@ -446,6 +522,86 @@ pub(super) async fn check_endpoint_chat(
     bounded_setup_json(request.json(&body), TEXT_CHECK_BYTES)
         .await
         .is_some_and(|reply| valid_text_check(&reply, model, kind))
+}
+
+pub(super) async fn check_endpoint_stream(
+    client: &reqwest::Client,
+    base_url: &str,
+    model: &str,
+) -> bool {
+    let mut body = text_check_payload(model, false);
+    body["stream"] = json!(true);
+    // Reasoning chunks can consume the text budget before an answer begins.
+    body["max_tokens"] = json!(256);
+    let request = client
+        .post(format!("{base_url}/chat/completions"))
+        .timeout(Duration::from_secs(12))
+        .json(&body);
+    let Ok(response) = request.send().await else {
+        return false;
+    };
+    response.status().is_success()
+        && complete_probe_stream(response, Some(model)).await == Some(true)
+}
+
+pub(super) async fn complete_probe_stream(
+    mut response: reqwest::Response,
+    expected_model: Option<&str>,
+) -> Option<bool> {
+    if !response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream"))
+    {
+        return None;
+    }
+    let mut decoder = crate::sse::SseDecoder::default();
+    let mut total = 0usize;
+    let (mut text, mut stopped) = (false, false);
+    while let Some(chunk) = response.chunk().await.ok()? {
+        total += chunk.len();
+        if total > 256 * 1024 {
+            return None;
+        }
+        let mut bytes = chunk.as_ref();
+        while let Some(event) = decoder.next_event(&mut bytes).ok()? {
+            if event.event.as_deref() == Some("error") {
+                return None;
+            }
+            let Some(data) = event.data else { continue };
+            if data == b"[DONE]" {
+                return (text && stopped).then_some(true);
+            }
+            let value: serde_json::Value = serde_json::from_slice(&data).ok()?;
+            if value.get("error").is_some_and(|error| !error.is_null())
+                || expected_model.is_some_and(|model| value["model"].as_str() != Some(model))
+            {
+                return None;
+            }
+            for choice in value.get("choices")?.as_array()? {
+                if stopped || choice["index"].as_u64() != Some(0) {
+                    return None;
+                }
+                let delta = choice.get("delta")?.as_object()?;
+                text |= delta
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| !v.trim().is_empty());
+                match choice.get("finish_reason").filter(|v| !v.is_null()) {
+                    None => {}
+                    Some(reason)
+                        if reason == "stop" || (expected_model.is_some() && reason == "length") =>
+                    {
+                        stopped = true
+                    }
+                    Some(_) => return None,
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn normalize_local_url(base_url: &str) -> io::Result<String> {
@@ -721,10 +877,20 @@ fn list(config: &Path) -> io::Result<Vec<FirstEndpoint>> {
     Ok(parse_managed(&path, &snapshot(&dir, CONFIG, 65536)?.0)?.endpoints)
 }
 
+#[derive(Serialize)]
+pub(super) struct AutoSetupStatus {
+    context_limit: Option<u32>,
+    suggested_context: Option<u32>,
+    candidates: Vec<String>,
+    streaming: bool,
+    tools: bool,
+    revision: String,
+}
+
 pub(super) fn setup_status(
     config: &Path,
     loaded: &config::Policy,
-) -> io::Result<(Vec<FirstEndpoint>, bool)> {
+) -> io::Result<(Vec<FirstEndpoint>, bool, AutoSetupStatus)> {
     let (path, dir) = config_directory(config)?;
     let bytes = snapshot(&dir, CONFIG, 65536)?.0;
     let managed = parse_managed(&path, &bytes)?;
@@ -734,6 +900,7 @@ pub(super) fn setup_status(
     let pending = managed.port != loaded.config.port
         || saved.routes != loaded.config.routes
         || saved.credentials != loaded.config.credentials
+        || saved.auto_alias != loaded.config.auto_alias
         || saved
             .aliases
             .iter()
@@ -754,7 +921,26 @@ pub(super) fn setup_status(
                 route.key.as_deref(),
             )
         });
-    Ok((managed.endpoints, pending))
+    let suggested_context = managed.recommended_auto_context();
+    let candidates: Vec<_> = managed
+        .auto_candidates(managed.auto_context.or(suggested_context).unwrap_or(0))
+        .collect();
+    let auto = AutoSetupStatus {
+        context_limit: managed.auto_context,
+        suggested_context,
+        streaming: !candidates.is_empty() && candidates.iter().all(|endpoint| endpoint.streaming),
+        tools: candidates.iter().any(|endpoint| endpoint.tools),
+        candidates: candidates
+            .iter()
+            .map(|endpoint| endpoint.alias.clone())
+            .collect(),
+        revision: revision(&bytes),
+    };
+    Ok((managed.endpoints, pending, auto))
+}
+
+fn revision(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn managed_key_matches(dir: &File, file: Option<&str>, loaded: Option<&[u8]>) -> bool {
@@ -779,6 +965,11 @@ fn managed_key_matches(dir: &File, file: Option<&str>, loaded: Option<&[u8]>) ->
 
 pub(super) fn validate_for_save(endpoint: &FirstEndpoint) -> io::Result<()> {
     validate(endpoint)?;
+    if endpoint.provider != "local"
+        && (endpoint.streaming || endpoint.tools || endpoint.enable_auto)
+    {
+        return Err(invalid("These setup options apply to local endpoints."));
+    }
     // The generated `setup-` route name also has a 64-byte limit.
     if endpoint.alias.len() > 58 {
         return Err(invalid("Use an alias of at most 58 characters"));
@@ -796,8 +987,10 @@ fn save_with_local_proof(
     verified: bool,
 ) -> io::Result<()> {
     validate_for_save(endpoint)?;
-    write_managed(config, |dir, endpoints| {
-        if endpoints.iter().any(|e| e.alias == endpoint.alias) {
+    write_managed(config, None, |dir, managed| {
+        if managed.endpoints.iter().any(|e| e.alias == endpoint.alias)
+            || (managed.auto_context.is_some() && endpoint.alias == "auto")
+        {
             return Err(conflict());
         }
         if endpoint.provider == "openai" {
@@ -816,11 +1009,19 @@ fn save_with_local_proof(
             // refer to it, even if the later config directory sync fails.
             dir.sync_all()?;
         }
+        let first_local = managed
+            .endpoints
+            .iter()
+            .all(|saved| saved.provider != "local");
         let mut stored = endpoint.clone();
         stored.api_key = None;
         stored.allow_billed_chat_check = false;
+        stored.enable_auto = false;
         stored.local_chat_verified = endpoint.provider == "local" && verified;
-        endpoints.push(stored);
+        managed.endpoints.push(stored);
+        if endpoint.enable_auto && first_local && managed.auto_context.is_none() {
+            managed.auto_context = managed.recommended_auto_context();
+        }
         Ok(None)
     })
 }
@@ -840,19 +1041,42 @@ fn remove_key_file(dir: &File, alias: &str) -> io::Result<()> {
 }
 
 pub(super) fn remove(config: &Path, alias: &str) -> io::Result<()> {
-    write_managed(config, |_, endpoints| {
-        let index = endpoints
+    write_managed(config, None, |_, managed| {
+        let index = managed
+            .endpoints
             .iter()
             .position(|e| e.alias == alias)
             .ok_or_else(conflict)?;
-        let removed = endpoints.remove(index);
+        let removed = managed.endpoints.remove(index);
         Ok((removed.provider == "openai").then_some(removed.alias))
+    })
+}
+
+pub(super) fn set_auto(
+    config: &Path,
+    enabled: bool,
+    context: Option<u32>,
+    expected_revision: Option<&str>,
+) -> io::Result<()> {
+    write_managed(config, expected_revision, |_, managed| {
+        managed.auto_context = if enabled {
+            Some(
+                context
+                    .or(managed.auto_context)
+                    .or_else(|| managed.recommended_auto_context())
+                    .ok_or_else(|| invalid("Add a local text endpoint before enabling auto."))?,
+            )
+        } else {
+            None
+        };
+        Ok(None)
     })
 }
 
 fn write_managed(
     config: &Path,
-    change: impl FnOnce(&File, &mut Vec<FirstEndpoint>) -> io::Result<Option<String>>,
+    expected_revision: Option<&str>,
+    change: impl FnOnce(&File, &mut ManagedSetup) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
     let (path, dir) = config_directory(config)?;
     // SAFETY: flock acts on the live private directory FD. CLI and console share this lock.
@@ -865,10 +1089,13 @@ fn write_managed(
         });
     }
     let (before, original) = snapshot(&dir, CONFIG, 65536)?;
+    if expected_revision.is_some_and(|expected| expected != revision(&before)) {
+        return Err(conflict());
+    }
     let mut managed = parse_managed(&path, &before)?;
     let (_, key) = snapshot(&dir, KEY, 256)?;
-    let delete_key_after_publish = change(&dir, &mut managed.endpoints)?;
-    let bytes = policy(&path, managed.port, &managed.endpoints)?;
+    let delete_key_after_publish = change(&dir, &mut managed)?;
+    let bytes = policy(&path, &managed)?;
     let parsed = serde_yaml::from_slice(&bytes).map_err(io::Error::other)?;
     config::load_parsed(parsed).map_err(io::Error::other)?;
     let name =
@@ -912,10 +1139,10 @@ fn write_managed(
 }
 
 pub(super) fn init(path: &Path) -> io::Result<()> {
-    initialize(path, ROUTER_PORT, &[]).map(|_| ())
+    init_setup(Some(path), ROUTER_PORT, Vec::new(), false, None).map(|_| ())
 }
 
-fn initialize(path: &Path, port: u16, endpoints: &[FirstEndpoint]) -> io::Result<PathBuf> {
+fn initialize(path: &Path, managed: &ManagedSetup) -> io::Result<PathBuf> {
     let (root, parent) = trusted_directory(parent(path))?;
     let name = path
         .file_name()
@@ -923,7 +1150,7 @@ fn initialize(path: &Path, port: u16, endpoints: &[FirstEndpoint]) -> io::Result
     let dir_path = root.join(name);
     // The documented startup/service command uses the absolute config path.
     crate::auth_control::validate_control_paths(&dir_path.join("config.yaml"), None)?;
-    let bytes = policy(&dir_path, port, endpoints)?;
+    let bytes = policy(&dir_path, managed)?;
     let key = format!("{}\n", random_token()?);
     let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
     // SAFETY: name is one NUL-terminated leaf beneath the live parent FD.
@@ -1003,14 +1230,28 @@ fn parse_port(text: &str) -> io::Result<u16> {
 fn init_setup(
     directory: Option<&Path>,
     port: u16,
-    endpoints: &[FirstEndpoint],
+    endpoints: Vec<FirstEndpoint>,
+    auto: bool,
+    context: Option<u32>,
 ) -> io::Result<PathBuf> {
+    let mut managed = ManagedSetup {
+        port,
+        endpoints,
+        auto_context: None,
+    };
+    if auto {
+        managed.auto_context = Some(
+            context
+                .or_else(|| managed.recommended_auto_context())
+                .ok_or_else(|| invalid("Add a local text endpoint before enabling auto."))?,
+        );
+    }
     if let Some(path) = directory {
-        return initialize(path, port, endpoints);
+        return initialize(path, &managed);
     }
     let path = default_setup_directory()?;
     create_default_parent(&path)?;
-    initialize(&path, port, endpoints)
+    initialize(&path, &managed)
 }
 
 async fn discover_local(
@@ -1027,46 +1268,94 @@ async fn discover_local(
         .ok_or_else(|| invalid("The model server did not return a usable GET /v1/models catalog."))
 }
 
-async fn connect_local(base_url: &str, args: &[String]) -> io::Result<()> {
-    let mut options = HashMap::new();
-    for pair in args.chunks(2) {
-        let [flag, value] = pair else {
-            return Err(invalid(SETUP_USAGE));
-        };
-        let flag = flag.as_str();
-        if !matches!(
+struct SetupOptions<'a> {
+    directory: Option<&'a Path>,
+    model: Option<&'a str>,
+    alias: Option<&'a str>,
+    context: Option<u32>,
+    lanes: usize,
+    port: Option<u16>,
+    stream: bool,
+    tools: bool,
+    append: bool,
+    disable: bool,
+}
+
+fn setup_options(args: &[String]) -> io::Result<SetupOptions<'_>> {
+    let mut values = HashMap::new();
+    let mut flags = HashSet::new();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(flag) = args.next() {
+        if matches!(flag, "--stream" | "--tools" | "--append" | "--disable") {
+            if !flags.insert(flag) {
+                return Err(invalid(SETUP_USAGE));
+            }
+        } else if matches!(
             flag,
             "--directory" | "--model" | "--alias" | "--context" | "--lanes" | "--port"
-        ) || value.is_empty()
-            || value.starts_with("--")
-            || options.insert(flag, value.as_str()).is_some()
-        {
+        ) {
+            let value = args
+                .next()
+                .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                .ok_or_else(|| invalid(SETUP_USAGE))?;
+            if values.insert(flag, value).is_some() {
+                return Err(invalid(SETUP_USAGE));
+            }
+        } else {
             return Err(invalid(SETUP_USAGE));
         }
     }
-    let directory = options.get("--directory").copied().map(Path::new);
-    let path = directory.map_or_else(default_setup_directory, |path| Ok(path.to_owned()))?;
-    match fs::symlink_metadata(&path) {
+    let context = values
+        .get("--context")
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .ok()
+                .filter(|limit| (256..=2_000_000).contains(limit))
+                .ok_or_else(|| invalid("Use --context with a limit from 256 to 2000000 tokens"))
+        })
+        .transpose()?;
+    let lanes = values.get("--lanes").map_or(Ok(1), |value| {
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|count| (1..=64).contains(count))
+            .ok_or_else(|| invalid("Use --lanes with a count from 1 to 64"))
+    })?;
+    Ok(SetupOptions {
+        directory: values.get("--directory").copied().map(Path::new),
+        model: values.get("--model").copied(),
+        alias: values.get("--alias").copied(),
+        context,
+        lanes,
+        port: values
+            .get("--port")
+            .map(|value| parse_port(value))
+            .transpose()?,
+        stream: flags.contains("--stream"),
+        tools: flags.contains("--tools"),
+        append: flags.contains("--append"),
+        disable: flags.contains("--disable"),
+    })
+}
+
+fn selected_path(directory: Option<&Path>) -> io::Result<PathBuf> {
+    directory.map_or_else(default_setup_directory, |path| Ok(path.to_owned()))
+}
+
+fn check_fresh_path(path: &Path, port: u16) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
         Ok(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
-                    "{} already exists; start the existing config or choose --directory for a new setup",
+                    "{} already exists; start its config, use --append or choose a new --directory",
                     path.display()
                 ),
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
-    }
-    let port = options
-        .get("--port")
-        .map_or(Ok(ROUTER_PORT), |value| parse_port(value))?;
-    let base_url = normalize_local_url(base_url)?;
-    if points_to_loopback_port(&base_url, port) {
-        return Err(invalid(
-            "Choose an upstream separate from the Router listener, or set --port",
-        ));
     }
     // This is a preflight only. The foreground or service process owns the listener.
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
@@ -1075,62 +1364,230 @@ async fn connect_local(base_url: &str, args: &[String]) -> io::Result<()> {
             format!("Cannot use Router port {port}: {error}. Choose --port."),
         )
     })?;
-    let client = discovery_client(Duration::from_secs(5)).map_err(io::Error::other)?;
-    let models = discover_local(&client, &base_url).await?;
-    let selected = match options.get("--model") {
+    Ok(())
+}
+
+async fn verified_endpoint(
+    client: &reqwest::Client,
+    base_url: String,
+    alias: String,
+    port: u16,
+    options: &SetupOptions<'_>,
+    auto: bool,
+) -> io::Result<FirstEndpoint> {
+    if points_to_loopback_port(&base_url, port) {
+        return Err(invalid(
+            "Choose an upstream separate from the Router listener, or set --port",
+        ));
+    }
+    let models = discover_local(client, &base_url).await?;
+    let selected = match options.model {
         Some(id) => models.iter().find(|model| model["id"].as_str() == Some(id))
             .ok_or_else(|| invalid("This model is not a selectable chat candidate. Run setup discover to see the catalog."))?,
         None => match models.as_slice() {
             [only] => only,
             [] => return Err(invalid("The model catalog has no selectable chat candidates.")),
-            _ => return Err(invalid("Multiple chat candidates are available. Run setup discover and pass --model.")),
+            _ => return Err(invalid("Multiple chat candidates are available. Run setup discover and pass --model to setup connect.")),
         },
     };
     let model = selected["id"]
         .as_str()
         .ok_or_else(|| invalid("Model catalog entry has no ID"))?;
-    let context_limit = if let Some(context) = options.get("--context") {
-        context
-            .parse()
-            .map_err(|_| invalid("Use --context with a context limit in tokens"))?
-    } else {
-        selected["context_limit"].as_u64().and_then(|limit| u32::try_from(limit).ok())
-            .ok_or_else(|| invalid("The server did not advertise a context limit. Pass a tested limit with --context."))?
+    let advertised = selected["context_limit"]
+        .as_u64()
+        .and_then(|limit| u32::try_from(limit).ok());
+    let context_limit = match (auto, options.context, advertised) {
+        (true, _, Some(limit)) | (false, None, Some(limit)) => limit,
+        (_, Some(limit), _) => limit,
+        (_, None, None) => {
+            return Err(invalid(
+                "The server did not advertise a context limit. Pass a tested limit with --context.",
+            ));
+        }
     };
-    let lanes = options.get("--lanes").map_or(Ok(1), |value| {
-        value
-            .parse()
-            .map_err(|_| invalid("Use --lanes with a count from 1 to 64"))
-    })?;
-    let endpoint = FirstEndpoint {
-        alias: options
-            .get("--alias")
-            .copied()
-            .unwrap_or("local-chat")
-            .into(),
+    let mut endpoint = FirstEndpoint {
+        alias,
         provider: default_provider(),
         base_url,
         model: model.into(),
         context_limit,
-        lanes,
+        lanes: options.lanes,
+        streaming: false,
+        tools: false,
+        enable_auto: false,
         api_key: None,
         allow_billed_chat_check: false,
         local_chat_verified: true,
     };
     validate_for_save(&endpoint)?;
-    if !check_endpoint_chat(&client, &endpoint.base_url, model, None).await {
+    if !check_endpoint_chat(client, &endpoint.base_url, model, None).await {
         return Err(invalid(
             "The model did not return a valid text reply in the bounded check. Review the model and retry.",
         ));
     }
-    let path = init_setup(directory, port, std::slice::from_ref(&endpoint))?;
+    if options.stream || auto {
+        endpoint.streaming = check_endpoint_stream(client, &endpoint.base_url, model).await;
+        if options.stream && !endpoint.streaming {
+            return Err(invalid(
+                "The model did not return a valid text stream in the bounded check.",
+            ));
+        }
+    }
+    if options.tools {
+        endpoint.tools =
+            crate::first_endpoint_tools::check(client, &endpoint.base_url, model).await;
+        if !auto && !endpoint.tools {
+            return Err(invalid(
+                "The model did not return a valid tool call in the bounded check.",
+            ));
+        }
+    }
+    Ok(endpoint)
+}
+
+fn print_start(path: &Path, port: u16, alias: &str) {
     let config = path.join("config.yaml");
     let config = config.to_string_lossy().replace('\'', "'\"'\"'");
-    println!("Verified text chat: {}", endpoint.model);
-    println!("Context limit: {context_limit} tokens");
-    println!("Client model alias: {}", endpoint.alias);
+    println!("Client model alias: {alias}");
     println!("Client base URL: http://127.0.0.1:{port}/v1");
     println!("Start Router: soulsteads-router '{config}'");
+}
+
+async fn connect_local(base_url: &str, args: &[String]) -> io::Result<()> {
+    let options = setup_options(args)?;
+    if options.disable || (options.append && options.port.is_some()) {
+        return Err(invalid(SETUP_USAGE));
+    }
+    let path = selected_path(options.directory)?;
+    let alias = options.alias.unwrap_or("local-chat").to_owned();
+    let config = path.join("config.yaml");
+    let port = if options.append {
+        let (dir_path, dir) = config_directory(&config)?;
+        let managed = parse_managed(&dir_path, &snapshot(&dir, CONFIG, 65536)?.0)?;
+        if managed
+            .endpoints
+            .iter()
+            .any(|endpoint| endpoint.alias == alias)
+            || (managed.auto_context.is_some() && alias == "auto")
+        {
+            return Err(invalid("Choose an alias that is not already in use."));
+        }
+        managed.port
+    } else {
+        let port = options.port.unwrap_or(ROUTER_PORT);
+        check_fresh_path(&path, port)?;
+        port
+    };
+    let client = discovery_client(Duration::from_secs(5)).map_err(io::Error::other)?;
+    let endpoint = verified_endpoint(
+        &client,
+        normalize_local_url(base_url)?,
+        alias,
+        port,
+        &options,
+        false,
+    )
+    .await?;
+    println!("Verified text chat: {}", endpoint.model);
+    println!("Context limit: {} tokens", endpoint.context_limit);
+    if options.append {
+        save(&config, &endpoint)?;
+        println!(
+            "Saved {}. Restart Router to apply the change.",
+            endpoint.alias
+        );
+    } else {
+        let alias = endpoint.alias.clone();
+        let path = init_setup(options.directory, port, vec![endpoint], false, None)?;
+        print_start(&path, port, &alias);
+    }
+    Ok(())
+}
+
+async fn setup_auto(args: &[String]) -> io::Result<()> {
+    let urls = args.iter().take_while(|arg| !arg.starts_with("--")).count();
+    let (targets, flags) = args.split_at(urls);
+    let options = setup_options(flags)?;
+    if options.alias.is_some() || options.model.is_some() || options.append {
+        return Err(invalid(SETUP_USAGE));
+    }
+    if targets.first().is_some_and(|target| target.contains("://")) {
+        if options.disable {
+            return Err(invalid(SETUP_USAGE));
+        }
+        let path = selected_path(options.directory)?;
+        let port = options.port.unwrap_or(ROUTER_PORT);
+        check_fresh_path(&path, port)?;
+        let mut addresses = HashSet::new();
+        let mut endpoints = Vec::new();
+        let client = discovery_client(Duration::from_secs(5)).map_err(io::Error::other)?;
+        for (index, target) in targets.iter().enumerate() {
+            let base_url = normalize_local_url(target)?;
+            if !addresses.insert(base_url.clone()) {
+                return Err(invalid("Each auto backend URL must be different."));
+            }
+            let result = verified_endpoint(
+                &client,
+                base_url.clone(),
+                format!("local-{}", index + 1),
+                port,
+                &options,
+                true,
+            )
+            .await;
+            let endpoint = result
+                .map_err(|error| io::Error::new(error.kind(), format!("{base_url}: {error}")))?;
+            println!(
+                "{}: {} (streaming {}, tools {})",
+                endpoint.alias,
+                endpoint.model,
+                if endpoint.streaming {
+                    "verified"
+                } else {
+                    "off"
+                },
+                if endpoint.tools { "verified" } else { "off" }
+            );
+            endpoints.push(endpoint);
+        }
+        if options.tools
+            && !endpoints
+                .iter()
+                .any(|e| e.tools && options.context.is_none_or(|limit| e.context_limit >= limit))
+        {
+            return Err(invalid(
+                "None of the eligible backends returned a valid tool call.",
+            ));
+        }
+        let path = init_setup(options.directory, port, endpoints, true, options.context)?;
+        print_start(&path, port, "auto");
+    } else {
+        if targets.len() > 1
+            || options.directory.is_some()
+            || options.port.is_some()
+            || options.lanes != 1
+            || options.stream
+            || options.tools
+            || (options.disable && options.context.is_some())
+        {
+            return Err(invalid(SETUP_USAGE));
+        }
+        let path = selected_path(targets.first().map(Path::new))?;
+        set_auto(
+            &path.join("config.yaml"),
+            !options.disable,
+            options.context,
+            None,
+        )?;
+        println!(
+            "Saved auto {}. Restart Router to apply the change.",
+            if options.disable {
+                "disabled"
+            } else {
+                "enabled"
+            }
+        );
+    }
     Ok(())
 }
 
@@ -1143,14 +1600,21 @@ pub(super) async fn run(args: &[String]) -> io::Result<()> {
             );
             Ok(())
         }
-        [command] if command == "init" => init_setup(None, ROUTER_PORT, &[]).map(|_| ()),
+        [command] if command == "init" => {
+            init_setup(None, ROUTER_PORT, Vec::new(), false, None).map(|_| ())
+        }
         [command, dir] if command == "init" && !dir.starts_with("--") => init(Path::new(dir)),
         [command, flag, port] if command == "init" && flag == "--port" => {
-            init_setup(None, parse_port(port)?, &[]).map(|_| ())
+            init_setup(None, parse_port(port)?, Vec::new(), false, None).map(|_| ())
         }
-        [command, dir, flag, port] if command == "init" && flag == "--port" => {
-            init_setup(Some(Path::new(dir)), parse_port(port)?, &[]).map(|_| ())
-        }
+        [command, dir, flag, port] if command == "init" && flag == "--port" => init_setup(
+            Some(Path::new(dir)),
+            parse_port(port)?,
+            Vec::new(),
+            false,
+            None,
+        )
+        .map(|_| ()),
         [command, base_url] if command == "discover" => {
             let base_url = normalize_local_url(base_url)?;
             let client = discovery_client(Duration::from_secs(5)).map_err(io::Error::other)?;
@@ -1161,6 +1625,7 @@ pub(super) async fn run(args: &[String]) -> io::Result<()> {
             );
             Ok(())
         }
+        [command, options @ ..] if command == "auto" => setup_auto(options).await,
         [command, base_url, options @ ..] if command == "connect" => {
             connect_local(base_url, options).await
         }
@@ -1176,6 +1641,9 @@ pub(super) async fn run(args: &[String]) -> io::Result<()> {
                         .parse()
                         .map_err(|_| invalid("CONTEXT must be a positive tested context limit"))?,
                     lanes: 1,
+                    streaming: false,
+                    tools: false,
+                    enable_auto: false,
                     api_key: None,
                     allow_billed_chat_check: false,
                     local_chat_verified: false,
@@ -1212,6 +1680,9 @@ mod openai_endpoint_tests {
             model: "gpt-test".into(),
             context_limit: 32768,
             lanes: 4,
+            streaming: false,
+            tools: false,
+            enable_auto: false,
             api_key: Some(fixture_key("initial")),
             allow_billed_chat_check: false,
             local_chat_verified: false,
@@ -1250,6 +1721,9 @@ mod openai_endpoint_tests {
             model: "gpt-4o".into(),
             context_limit: 128000,
             lanes: 4,
+            streaming: false,
+            tools: false,
+            enable_auto: false,
             api_key: Some(fixture_key("initial")),
             allow_billed_chat_check: false,
             local_chat_verified: false,
@@ -1264,6 +1738,9 @@ mod openai_endpoint_tests {
             model: "qwen".into(),
             context_limit: 32768,
             lanes: 2,
+            streaming: false,
+            tools: false,
+            enable_auto: false,
             api_key: None,
             allow_billed_chat_check: false,
             local_chat_verified: false,
@@ -1290,7 +1767,7 @@ mod openai_endpoint_tests {
         endpoint.api_key = Some(fixture_key("rotated"));
         save(&config, &endpoint).unwrap();
         assert_eq!(fs::read(&config).unwrap(), original_config);
-        let (endpoints, pending) = setup_status(&config, &loaded).unwrap();
+        let (endpoints, pending, _) = setup_status(&config, &loaded).unwrap();
         assert!(
             pending,
             "an identical config does not mean the loaded key matches"

@@ -3,8 +3,8 @@ use super::{
     AppState, config, dashboard,
     dashboard_accounts::{Accounts, LoginError, digest, random_token},
     first_endpoint::{
-        check_endpoint_chat, discovery_client, endpoint_models, local_endpoint_ready,
-        normalize_local_url, points_to_loopback_port,
+        check_endpoint_chat, check_endpoint_stream, complete_probe_stream, discovery_client,
+        endpoint_models, local_endpoint_ready, normalize_local_url, points_to_loopback_port,
     },
     status,
 };
@@ -474,16 +474,139 @@ async fn first_endpoint_status(State(console): State<Shared>, headers: HeaderMap
     let path = console.app.path.clone();
     let runtime = console.app.current();
     let client_base_url = format!("http://127.0.0.1:{}/v1", runtime.policy.config.port);
+    let active_auto = active_setup_auto(&runtime);
     match tokio::task::spawn_blocking(move || {
         crate::first_endpoint::setup_status(&path, &runtime.policy)
     })
     .await
     {
-        Ok(Ok((endpoints, pending_restart))) => Json(
-            json!({"can_save": true, "endpoints": endpoints, "pending_restart": pending_restart, "client_base_url": client_base_url}),
+        Ok(Ok((endpoints, pending_restart, auto))) => Json(
+            json!({"can_save": true, "endpoints": endpoints, "pending_restart": pending_restart,
+                   "client_base_url": client_base_url, "auto": auto, "active_auto": active_auto}),
         )
         .into_response(),
         _ => Json(json!({"can_save": false, "endpoints": []})).into_response(),
+    }
+}
+
+fn active_setup_auto(runtime: &crate::Runtime) -> Option<serde_json::Value> {
+    let name = runtime.policy.generated_auto_alias.as_deref()?;
+    let alias = runtime.policy.config.aliases.get(name)?;
+    let credential = &runtime
+        .policy
+        .credentials
+        .iter()
+        .find(|credential| credential.config.name == "setup-client")?
+        .config;
+    if !credential.aliases.iter().any(|grant| grant == name) {
+        return None;
+    }
+    let mut available = 0;
+    let mut busy = 0;
+    let mut unavailable = 0;
+    for entry in alias.routes.iter().filter(|entry| entry.enabled) {
+        if !credential.allowed_routes.is_empty()
+            && !credential.allowed_routes.contains(&entry.route)
+        {
+            continue;
+        }
+        let Some(idx) = runtime
+            .policy
+            .routes
+            .iter()
+            .position(|route| route.config.name == entry.route)
+        else {
+            continue;
+        };
+        if runtime.semaphores[idx].is_closed() {
+            unavailable += 1;
+            continue;
+        }
+        match crate::routing::route_ineligibility(
+            runtime,
+            idx,
+            false,
+            alias.context_limit,
+            crate::RequestCapabilities::default(),
+        ) {
+            None => available += 1,
+            Some("full") => busy += 1,
+            Some(_) => unavailable += 1,
+        }
+    }
+    Some(
+        json!({"available": available, "busy": busy, "unavailable": unavailable, "streaming": alias.streaming}),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoSettings {
+    enabled: bool,
+    context_limit: Option<u32>,
+    revision: String,
+}
+
+async fn save_setup_auto(
+    State(console): State<Shared>,
+    headers: HeaderMap,
+    Json(settings): Json<AutoSettings>,
+) -> Response {
+    if !console.first_endpoint {
+        return problem(StatusCode::NOT_FOUND, "Endpoint setup is disabled.");
+    }
+    let Some(session) = setup_session(&console, &headers) else {
+        return problem(StatusCode::UNAUTHORIZED, "Sign in to configure auto.");
+    };
+    if settings.revision.len() != 64
+        || !settings
+            .revision
+            .bytes()
+            .all(|value| value.is_ascii_hexdigit())
+        || (!settings.enabled && settings.context_limit.is_some())
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Refresh endpoints and check the auto settings.",
+        );
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        // Hold the session lock while publishing, as for endpoint changes.
+        let sessions = console
+            .sessions
+            .lock()
+            .map_err(|_| io::Error::other("session state unavailable"))?;
+        if !sessions
+            .get(&session)
+            .is_some_and(|deadline| *deadline > Instant::now())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Expired session",
+            ));
+        }
+        crate::first_endpoint::set_auto(
+            &console.app.path,
+            settings.enabled,
+            settings.context_limit,
+            Some(&settings.revision),
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::AlreadyExists => problem(
+            StatusCode::CONFLICT,
+            "The saved configuration changed. Refresh endpoints before saving auto.",
+        ),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => problem(
+            StatusCode::BAD_REQUEST,
+            "Choose an unused auto alias and a context limit that fits a local endpoint.",
+        ),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+            problem(StatusCode::UNAUTHORIZED, "Sign in to configure auto.")
+        }
+        _ => unavailable(),
     }
 }
 
@@ -551,6 +674,22 @@ async fn save_first_endpoint(
         return problem(
             StatusCode::BAD_REQUEST,
             "The selected model did not return a valid text chat reply in the bounded check. No endpoint was saved.",
+        );
+    }
+    if endpoint.streaming
+        && !check_endpoint_stream(&client, &endpoint.base_url, &endpoint.model).await
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "The selected model did not return a valid text stream. Review the endpoint and try again.",
+        );
+    }
+    if endpoint.tools
+        && !crate::first_endpoint_tools::check(&client, &endpoint.base_url, &endpoint.model).await
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "The selected model did not return a valid tool call. Review the endpoint and try again.",
         );
     }
     drop(check);
@@ -707,58 +846,6 @@ enum Reply {
     Unknown,
 }
 
-/// A successful probe needs actual Chat SSE, not a body containing "data:".
-async fn complete_probe_stream(mut response: reqwest::Response) -> Option<bool> {
-    if !response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream"))
-    {
-        return None;
-    }
-    let mut decoder = crate::sse::SseDecoder::default();
-    let mut total = 0usize;
-    let (mut text, mut stopped) = (false, false);
-    while let Some(chunk) = response.chunk().await.ok()? {
-        total += chunk.len();
-        if total > 256 * 1024 {
-            return None;
-        }
-        let mut bytes = chunk.as_ref();
-        while let Some(event) = decoder.next_event(&mut bytes).ok()? {
-            if event.event.as_deref() == Some("error") {
-                return None;
-            }
-            let Some(data) = event.data else { continue };
-            if data == b"[DONE]" {
-                return (text && stopped).then_some(true);
-            }
-            let value: serde_json::Value = serde_json::from_slice(&data).ok()?;
-            if value.get("error").is_some_and(|error| !error.is_null()) {
-                return None;
-            }
-            for choice in value.get("choices")?.as_array()? {
-                if stopped || choice["index"].as_u64() != Some(0) {
-                    return None;
-                }
-                let delta = choice.get("delta")?.as_object()?;
-                text |= delta
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|v| !v.trim().is_empty());
-                match choice.get("finish_reason").filter(|v| !v.is_null()) {
-                    None => {}
-                    Some(reason) if reason == "stop" => stopped = true,
-                    Some(_) => return None,
-                }
-            }
-        }
-    }
-    None
-}
-
 /// Probes a model with four small requests and reports each capability as
 /// `true`, `false`, or `null` when the test could not decide (auth failure,
 /// timeout, rate limit, or a reasoning model that spent its token budget).
@@ -868,7 +955,7 @@ async fn probe_capabilities(
                 json!(null)
             };
         }
-        json!(complete_probe_stream(response).await)
+        json!(complete_probe_stream(response, None).await)
     };
     // Independent requests run together, bounding the click to one timeout.
     let (text, tools, structured, streaming) = tokio::join!(
@@ -1051,6 +1138,7 @@ pub(super) async fn from_env(
             "/dashboard/setup/endpoints/discover",
             post(discover_endpoint),
         )
+        .route("/dashboard/setup/auto", post(save_setup_auto))
         .route("/dashboard/routing/reload", post(reload::handle))
         .route("/favicon.svg", get(dashboard::favicon))
         .route("/favicon.png", get(dashboard::product_tile))

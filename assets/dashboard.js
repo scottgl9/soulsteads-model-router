@@ -1929,6 +1929,11 @@
     const fields = byId("first-endpoint-fields"), modelFields = byId("first-endpoint-model-fields");
     const message = byId("first-endpoint-status"), activation = byId("first-endpoint-activation");
     const client = byId("first-endpoint-client"), clientUrl = byId("first-endpoint-client-url");
+    const autoForm = byId("first-endpoint-auto-form"), autoFields = byId("first-endpoint-auto-fields");
+    const autoEnabled = byId("first-endpoint-auto-enabled"), autoContext = byId("first-endpoint-auto-context");
+    const autoStatus = byId("first-endpoint-auto-status");
+    const stream = byId("first-endpoint-stream"), tools = byId("first-endpoint-tools");
+    const firstAuto = byId("first-endpoint-first-auto"), firstAutoWrap = byId("first-endpoint-first-auto-wrap");
     const discoveryMessage = byId("first-endpoint-discovery-status");
     const list = byId("first-endpoint-list"), refresh = byId("first-endpoint-refresh");
     const discover = byId("first-endpoint-discover"), probe = byId("first-endpoint-probe");
@@ -1953,6 +1958,9 @@
       billedCheck.disabled = phase !== null || !openai() || !model.value;
       probe.disabled = phase !== null || !model.value;
       refresh.disabled = phase !== null;
+      autoFields.disabled = !snapshot?.auto?.suggested_context || needsReview || phase !== null;
+      autoContext.disabled = !autoEnabled.checked;
+      firstAutoWrap.hidden = openai() || snapshot?.endpoints.some(endpoint => endpoint.provider === "local");
       for (const remove of list.querySelectorAll("button")) remove.disabled = !snapshot?.can_save || needsReview || phase !== null;
       const step = phase === "write" ? "save" : modelFields.hidden ? "connect" : model.value ? "save" : "model";
       for (const item of steps) {
@@ -1983,6 +1991,7 @@
       byId("first-endpoint-billed-check-wrap").hidden = !openai();
       byId("first-endpoint-local-help").hidden = openai();
       byId("first-endpoint-url-help").hidden = openai();
+      byId("first-endpoint-local-capabilities").hidden = openai();
       apiKey.required = openai();
       apiKey.disabled = !openai();
       if (!openai()) apiKey.value = "";
@@ -2032,6 +2041,17 @@
       client.hidden = !result.can_save || result.pending_restart !== false || !result.endpoints.length
         || typeof result.client_base_url !== "string";
       clientUrl.textContent = client.hidden ? "" : result.client_base_url;
+      autoForm.hidden = !result.can_save || !result.auto;
+      if (result.auto) {
+        autoEnabled.checked = result.auto.context_limit !== null;
+        autoContext.value = result.auto.context_limit ?? result.auto.suggested_context ?? "";
+        const live = result.active_auto;
+        autoStatus.textContent = result.pending_restart
+          ? "Restart Router to apply saved changes. Check Routes for current readiness."
+          : live
+            ? `At last check: ${live.available} available, ${live.busy} busy, ${live.unavailable} unavailable. Streaming ${live.streaming ? "enabled" : "off"}.`
+            : result.auto.suggested_context ? "Enable auto to route between eligible local endpoints." : "Add a local endpoint to enable auto.";
+      }
       activation.dataset.state = !result.can_save ? "readonly" : result.pending_restart === true ? "pending" : result.pending_restart === false ? "saved" : "unknown";
       activation.textContent = !result.can_save
         ? "This config is no longer managed by endpoint setup. Review config.yaml; this form will not overwrite it."
@@ -2046,6 +2066,9 @@
         const detail = element("div");
         detail.append(element("strong", endpoint.alias), element("span", `${endpoint.provider === "openai" ? "OpenAI cloud" : "Local"} · ${endpoint.model}`),
           element("small", `${endpoint.base_url} · ${number(endpoint.context_limit)} tokens · ${number(endpoint.lanes)} concurrent`));
+        if (endpoint.streaming || endpoint.tools) {
+          detail.append(element("small", [endpoint.streaming && "Streaming verified", endpoint.tools && "Tools verified"].filter(Boolean).join(" · ")));
+        }
         const remove = element("button", `Remove ${endpoint.alias}`);
         remove.type = "button";
         remove.addEventListener("click", () => {
@@ -2147,7 +2170,7 @@
       const label = adding ? "save" : "removal";
       if (adding) billedCheck.checked = false;
       phase = "write"; syncControls();
-      message.textContent = adding ? "Checking text chat before saving…" : "Removing endpoint…";
+      message.textContent = adding ? "Verifying the selected capabilities before saving…" : "Removing endpoint…";
       let confirmed = false, refusal = "";
       try {
         const response = await request(method, endpoint);
@@ -2204,8 +2227,36 @@
       if (openai()) {
         endpoint.api_key = apiKey.value.trim();
         endpoint.allow_billed_chat_check = billedCheck.checked;
+      } else {
+        if (stream.checked) endpoint.streaming = true;
+        if (tools.checked) endpoint.tools = true;
+        if (!firstAutoWrap.hidden && firstAuto.checked) endpoint.enable_auto = true;
       }
       void mutate("POST", endpoint);
+    });
+    autoEnabled.addEventListener("change", syncControls);
+    autoForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (autoFields.disabled || !snapshot?.auto || !autoForm.reportValidity()) return;
+      const settings = { enabled: autoEnabled.checked, revision: snapshot.auto.revision,
+        context_limit: autoEnabled.checked ? Number(autoContext.value) : null };
+      phase = "write"; syncControls();
+      autoStatus.textContent = "Saving auto settings…";
+      try {
+        const response = await fetch("/dashboard/setup/auto", { ...options, method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
+          signal: AbortSignal.timeout(10000) });
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}));
+          if (response.status === 409) needsReview = true;
+          autoStatus.textContent = body.error || "Could not save auto. Refresh endpoints before retrying.";
+          return;
+        }
+        await readConfig();
+      } catch {
+        needsReview = true;
+        autoStatus.textContent = "Could not confirm the change. Refresh endpoints before retrying.";
+      } finally { phase = null; syncControls(); }
     });
     discover.addEventListener("click", () => void runDiscovery(false));
     probe.addEventListener("click", () => void runDiscovery(true));

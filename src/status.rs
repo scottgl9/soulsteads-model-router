@@ -377,7 +377,7 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
         probe = probe.bearer_auth(String::from_utf8_lossy(key).as_ref());
     }
     let started = Instant::now();
-    let (payload, outcome, http_status) = match probe.send().await {
+    let (payload, mut outcome, mut http_status) = match probe.send().await {
         Ok(response) => {
             let code = response.status().as_u16();
             if !response.status().is_success() {
@@ -413,7 +413,7 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
             None,
         ),
     };
-    let valid = payload.as_ref().is_some_and(|body| {
+    let mut valid = payload.as_ref().is_some_and(|body| {
         let identity = body
             .get("model")
             .and_then(Value::as_str)
@@ -446,6 +446,27 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
                 })
         }
     });
+    if valid
+        && setup_text
+        && route.streaming
+        && !first_endpoint::check_endpoint_stream(&runtime.probes, base, &route.model).await
+    {
+        valid = false;
+        outcome = "invalid_stream";
+        http_status = None;
+    }
+    if valid
+        && setup_text
+        && route
+            .capabilities
+            .iter()
+            .any(|capability| capability == "tools")
+        && !crate::first_endpoint_tools::check(&runtime.probes, base, &route.model).await
+    {
+        valid = false;
+        outcome = "invalid_tool_call";
+        http_status = None;
+    }
     if valid {
         // Check the epoch and publish qualification in the same critical section.
         let mut observations = runtime.observations.lock().unwrap();
@@ -471,7 +492,7 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
             &runtime,
             idx,
             "serving",
-            if payload.is_some() {
+            if outcome == "success" {
                 "invalid_response"
             } else {
                 outcome
