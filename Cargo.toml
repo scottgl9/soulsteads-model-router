@@ -17,6 +17,7 @@ axum = { version = "0.8", features = ["macros", "multipart"] }
 async-stream = "0.3"
 base64 = "0.22"
 bytes = "1"
+clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls"] }
@@ -28,11 +29,20 @@ subtle = "2"
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
+tokio-postgres = "0.7.19"
+tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["ring"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 argon2 = "0.5"
 getrandom = "0.3"
 rusqlite = { version = "0.32", features = ["backup", "bundled"] }
+rustix = { version = "1", features = ["fs", "process"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-pemfile = "2"
+rpassword = "7"
+tempfile = "3"
+uuid = { version = "=1.23.0", features = ["v4", "serde"] }
+webpki-roots = "1"
 libc = "0.2"
 opentelemetry = { version = "0.31", optional = true }
 opentelemetry-otlp = { version = "0.31", optional = true, features = ["grpc-tonic"] }
@@ -40,7 +50,6 @@ opentelemetry_sdk = { version = "0.31", optional = true, features = ["rt-tokio"]
 tracing-opentelemetry = { version = "0.32", optional = true }
 
 [dev-dependencies]
-tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]

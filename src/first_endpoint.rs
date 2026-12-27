@@ -109,7 +109,7 @@ fn trusted_directory(path: &Path) -> io::Result<(PathBuf, File)> {
     Ok((path, dir))
 }
 
-fn private_directory(path: &Path) -> io::Result<(PathBuf, File)> {
+pub(crate) fn private_directory(path: &Path) -> io::Result<(PathBuf, File)> {
     let (path, dir) = trusted_directory(path)?;
     let m = dir.metadata()?;
     if m.uid() != uid() || m.mode() & 0o077 != 0 {
@@ -138,7 +138,7 @@ fn open_child(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn identity(m: &Metadata) -> (u64, u64, u32, u32, u64, u64, i64, i64, i64, i64) {
+pub(crate) fn identity(m: &Metadata) -> (u64, u64, u32, u32, u64, u64, i64, i64, i64, i64) {
     (
         m.dev(),
         m.ino(),
@@ -153,7 +153,7 @@ fn identity(m: &Metadata) -> (u64, u64, u32, u32, u64, u64, i64, i64, i64, i64) 
     )
 }
 
-fn snapshot(dir: &File, name: &CStr, limit: u64) -> io::Result<(Vec<u8>, Metadata)> {
+pub(crate) fn snapshot(dir: &File, name: &CStr, limit: u64) -> io::Result<(Vec<u8>, Metadata)> {
     let mut file = open_child(dir, name, libc::O_RDONLY | libc::O_NONBLOCK)?;
     let before = file.metadata()?;
     if !before.is_file()
@@ -174,7 +174,7 @@ fn snapshot(dir: &File, name: &CStr, limit: u64) -> io::Result<(Vec<u8>, Metadat
     Ok((bytes, before))
 }
 
-fn write_new(dir: &File, name: &CStr, bytes: &[u8]) -> io::Result<File> {
+pub(crate) fn write_new(dir: &File, name: &CStr, bytes: &[u8]) -> io::Result<File> {
     let mut file = open_child(dir, name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -186,6 +186,8 @@ struct ManagedSetup {
     endpoints: Vec<FirstEndpoint>,
     auto_context: Option<u32>,
     vela: Option<crate::vela::Settings>,
+    refresh_seconds: Option<u64>,
+    affinity_lease_seconds: Option<u64>,
 }
 
 impl ManagedSetup {
@@ -303,6 +305,12 @@ fn policy(dir: &Path, managed: &ManagedSetup, include_pool_limit: bool) -> io::R
         "credentials": [credential],
         "routes": routes, "aliases": aliases
     });
+    if let Some(interval) = managed.refresh_seconds {
+        value["refresh_seconds"] = json!(interval);
+    }
+    if let Some(lease) = managed.affinity_lease_seconds {
+        value["affinity_lease_seconds"] = json!(lease);
+    }
     if let Some(context) = managed.auto_context {
         value["auto_alias"] = json!({"enabled":true,"context_limit":context});
         if managed.auto_candidates(context).any(|e| e.tools) {
@@ -406,6 +414,8 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
         endpoints,
         auto_context,
         vela,
+        refresh_seconds: optional_integer(&value, "refresh_seconds")?,
+        affinity_lease_seconds: optional_integer(&value, "affinity_lease_seconds")?,
     };
     // Accept only configs this setup flow generated (including the legacy
     // single local-server route), never arbitrary operator config.
@@ -420,12 +430,18 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
         let key = key
             .to_str()
             .ok_or_else(|| invalid("Router setup path must be UTF-8"))?;
-        let legacy = json!({
+        let mut legacy = json!({
             "bind":"127.0.0.1","listener_mode":"loopback","port":ROUTER_PORT,
             "credentials":[{"name":"setup-client","key_file":key,"aliases":[e.alias],"allowed_routes":["local-server"],"class":"interactive","operator":false}],
             "routes":[{"name":"local-server","kind":"local","base_url":e.base_url,"model":e.model,"safe_concurrency":1,"context_limit":e.context_limit,"adapter_version":OFFLINE_LOCAL_TEXT_ADAPTER,"capabilities":["text"],"streaming":false,"enabled":true}],
             "aliases":{e.alias.clone():{"context_limit":e.context_limit,"capabilities":["text"],"streaming":false,"routes":[{"route":"local-server","priority":10}]}}
         });
+        if let Some(value) = managed.refresh_seconds {
+            legacy["refresh_seconds"] = json!(value);
+        }
+        if let Some(value) = managed.affinity_lease_seconds {
+            legacy["affinity_lease_seconds"] = json!(value);
+        }
         let mut legacy_bytes = serde_json::to_vec_pretty(&legacy)?;
         legacy_bytes.push(b'\n');
         if bytes == legacy_bytes {
@@ -433,6 +449,34 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
         }
     }
     Err(conflict())
+}
+
+fn optional_integer(value: &serde_json::Value, field: &str) -> io::Result<Option<u64>> {
+    value
+        .get(field)
+        .map(|value| value.as_u64().ok_or_else(conflict))
+        .transpose()
+}
+
+pub(crate) fn portable_candidate(
+    dir: &Path,
+    source: &[u8],
+    refresh_seconds: Option<u64>,
+    affinity_lease_seconds: Option<u64>,
+) -> io::Result<Option<Vec<u8>>> {
+    if parse_managed(dir, source).is_err() {
+        return Ok(None);
+    }
+    let mut value: serde_json::Value = serde_json::from_slice(source)?;
+    if let Some(refresh_seconds) = refresh_seconds {
+        value["refresh_seconds"] = json!(refresh_seconds);
+    }
+    if let Some(affinity_lease_seconds) = affinity_lease_seconds {
+        value["affinity_lease_seconds"] = json!(affinity_lease_seconds);
+    }
+    let mut bytes = serde_json::to_vec_pretty(&value)?;
+    bytes.push(b'\n');
+    Ok(Some(bytes))
 }
 
 pub(super) const VERIFIED_LOCAL_TEXT_ADAPTER: &str = "setup-verified-local-text";
@@ -931,6 +975,8 @@ pub(super) fn setup_status(
     // Startup can synthesize an `auto` alias. The managed routes and the
     // credential's exact alias grants distinguish additions and removals.
     let pending = managed.port != loaded.config.port
+        || saved.refresh_seconds != loaded.config.refresh_seconds
+        || saved.affinity_lease_seconds != loaded.config.affinity_lease_seconds
         || saved.routes != loaded.config.routes
         || saved.credentials != loaded.config.credentials
         || saved.auto_alias != loaded.config.auto_alias
@@ -1289,6 +1335,8 @@ fn init_setup(
         endpoints,
         auto_context: None,
         vela: None,
+        refresh_seconds: None,
+        affinity_lease_seconds: None,
     };
     if auto {
         managed.auto_context = Some(

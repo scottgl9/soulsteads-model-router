@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI only: independently pinned, fresh trusted public source checkout.
-PLATFORM_COMMIT=9b1cd292266ca56c4e20004e479198d3e01951dc
-PLATFORM_MANIFEST_SHA256=ef6f61c35705aeab18c81d91ac3456a636e5b358cf8a97e731d2bc4226644607
+PLATFORM_COMMIT=b3ed26d752e6d33c8430f09cf9478050fd00a26b
+PLATFORM_MANIFEST_SHA256=23649d874ad3a908e19771e1532658cafda713cb404f1c72273507f5db35596f
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
@@ -27,4 +27,7 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
   --commit "$PLATFORM_COMMIT" --component python-release --component python-elf-projection \
   --component rust-strict-json \
   --component rust-local-decision \
+  --component rust-product-settings --component rust-product-json-fields \
+  --component rust-config-store --component rust-config-postgres --component rust-config-sqlite \
+  --component rust-config-cli --component ui-config-storage --component ui-config-storage-css \
   --manifest-sha256 "$PLATFORM_MANIFEST_SHA256"

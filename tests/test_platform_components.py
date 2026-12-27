@@ -21,9 +21,9 @@ class PlatformComponents(unittest.TestCase):
     def test_exact_reviewed_manifest_and_component_bytes(self):
         # Independent immutable review pins, not read from components.json.
         self.assertEqual(sha256((BUNDLE / "components.json").read_bytes()).hexdigest(),
-                         "ef6f61c35705aeab18c81d91ac3456a636e5b358cf8a97e731d2bc4226644607")
+                         "23649d874ad3a908e19771e1532658cafda713cb404f1c72273507f5db35596f")
         manifest = S["verify"]()
-        self.assertEqual(manifest["source_commit"], "9b1cd292266ca56c4e20004e479198d3e01951dc")
+        self.assertEqual(manifest["source_commit"], "b3ed26d752e6d33c8430f09cf9478050fd00a26b")
         for file, source, digest in [
             ("platform_release.py", "tooling/platform_release.py",
              "94167973b49de7e6d383ad2b15b32dca9109d2d417ea67bbbec956c2e2a4f0f1"),
@@ -39,12 +39,12 @@ class PlatformComponents(unittest.TestCase):
             self.assertEqual(sha256((BUNDLE / file).read_bytes()).hexdigest(), digest)
 
     def test_rust_sources_are_verified_and_never_executed_as_build_helpers(self):
-        for name in ("rust-local-decision", "rust-strict-json"):
+        for name in (name for name in S["SOURCES"] if name.startswith("rust-")):
             with self.assertRaisesRegex(ValueError, "Unknown Platform build component"):
                 S["load_component"](name)
 
     def test_manifest_and_component_tampering_refused(self):
-        for file in ["components.json", "platform_release.py", "platform_elf_projection.py", "strict_json.rs", "local_decision.rs"]:
+        for file in ["components.json", *(Path(source).name for source in S["SOURCES"].values())]:
             with self.subTest(file=file):
                 bundle = self.fixture()
                 with (bundle / file).open("ab") as stream:

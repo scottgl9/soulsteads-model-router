@@ -12,12 +12,20 @@ import runpy
 import stat
 
 BUNDLE = Path(__file__).resolve().parents[1] / "vendor/soulsteads-platform"
-SOURCE_COMMIT = "9b1cd292266ca56c4e20004e479198d3e01951dc"
-MANIFEST_SHA256 = "ef6f61c35705aeab18c81d91ac3456a636e5b358cf8a97e731d2bc4226644607"
+SOURCE_COMMIT = "b3ed26d752e6d33c8430f09cf9478050fd00a26b"
+MANIFEST_SHA256 = "23649d874ad3a908e19771e1532658cafda713cb404f1c72273507f5db35596f"
 REPOSITORY = "https://github.com/soulsteads/soulsteads-platform"
 SOURCES = {
     "rust-strict-json": "crates/platform-config/src/strict_json.rs",
     "rust-local-decision": "crates/platform-local-decision/src/local_decision.rs",
+    "rust-product-settings": "crates/platform-config/src/product_settings.rs",
+    "rust-product-json-fields": "crates/platform-product-adapters/src/product_json_fields.rs",
+    "rust-config-store": "crates/platform-config-store/src/config_store.rs",
+    "rust-config-postgres": "crates/platform-config-store/src/config_postgres.rs",
+    "rust-config-sqlite": "crates/platform-config-store/src/config_sqlite.rs",
+    "rust-config-cli": "crates/platform-config-store/src/config_cli.rs",
+    "ui-config-storage": "ui/config-storage.js",
+    "ui-config-storage-css": "ui/config-storage.css",
     "python-release": "tooling/platform_release.py",
     "python-elf-projection": "tooling/platform_elf_projection.py",
 }

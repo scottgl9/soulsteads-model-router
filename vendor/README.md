@@ -1,20 +1,20 @@
 # Reviewed Platform build-time components
 
-This source bundle contains Python packaging helpers and two Rust modules
-compiled into the binary. It needs no Platform service or runtime download. The vendored files are exact committed public source from
-[Platform 9b1cd292](https://github.com/soulsteads/soulsteads-platform/tree/9b1cd292266ca56c4e20004e479198d3e01951dc),
+This source bundle contains Python packaging helpers, Rust modules compiled
+into the binary, and settings storage console assets. The vendored files are exact committed public source from
+[Platform b3ed26d7](https://github.com/soulsteads/soulsteads-platform/tree/b3ed26d752e6d33c8430f09cf9478050fd00a26b),
 under Apache-2.0 (see the repository LICENSE and NOTICE).
 
 The exact reviewed manifest SHA-256 is
-ef6f61c35705aeab18c81d91ac3456a636e5b358cf8a97e731d2bc4226644607.
+23649d874ad3a908e19771e1532658cafda713cb404f1c72273507f5db35596f.
 The scripts verify the independent pin and all selected component hashes
 before using the fixed local helper filenames. Existing native artifact
 policy and qualification remain product-owned.
 
 For a reviewed pin update, use the immutable
-[Platform exporter 9b1cd292](https://github.com/soulsteads/soulsteads-platform/blob/9b1cd292266ca56c4e20004e479198d3e01951dc/tooling/component_bundle.py)
-from a trusted local checkout, selecting python-release, python-elf-projection,
-rust-strict-json and rust-local-decision in a new output directory. Independently review the
+[Platform exporter b3ed26d7](https://github.com/soulsteads/soulsteads-platform/blob/b3ed26d752e6d33c8430f09cf9478050fd00a26b/tooling/component_bundle.py)
+from a trusted local checkout. Use the component selection from
+`scripts/verify-platform-source.sh` and a new output directory. Independently review the
 source commit, generated manifest pin and component identities. Update
 the loader pin and test review pins explicitly as part of the reviewed
 source change. No developer network access is needed for normal packaging

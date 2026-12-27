@@ -40,9 +40,13 @@ const ENDPOINT_CHECK_LIMIT: usize = 2;
 
 #[path = "dashboard_reload.rs"]
 mod reload;
+#[path = "dashboard_storage.rs"]
+mod storage;
 
 struct Console {
     routing_review: Option<Mutex<Option<reload::Review>>>,
+    storage_review: Mutex<Option<storage::Review>>,
+    storage_worker: Semaphore,
     first_endpoint: bool,
     endpoint_checks: Semaphore,
     manager_origin: Option<String>,
@@ -281,6 +285,8 @@ async fn logout(State(console): State<Shared>, headers: HeaderMap) -> Response {
             return unavailable();
         };
         sessions.remove(&key);
+        drop(sessions);
+        storage::forget(&console, key);
     }
     let cookie = HeaderValue::from_str(&format!("{COOKIE}={COOKIE_SCOPE}; Max-Age=0"))
         .expect("fixed cookie format");
@@ -1211,6 +1217,8 @@ pub(super) async fn from_env(
     let needs_setup = AtomicBool::new(accounts.needs_setup()?);
     let console = Arc::new(Console {
         routing_review,
+        storage_review: Mutex::new(None),
+        storage_worker: Semaphore::new(1),
         first_endpoint,
         endpoint_checks: Semaphore::new(ENDPOINT_CHECK_LIMIT),
         manager_origin,
@@ -1261,12 +1269,21 @@ pub(super) async fn from_env(
         .route("/dashboard/setup/auto", post(save_setup_auto))
         .route("/dashboard/setup/vela", post(save_setup_vela))
         .route("/dashboard/routing/reload", post(reload::handle))
+        .route("/dashboard/storage/status", get(storage::status))
+        .route("/dashboard/storage/apply", post(storage::apply))
+        .route("/dashboard/storage/cancel", post(storage::cancel))
         .route("/favicon.svg", get(dashboard::favicon))
         .route("/favicon.png", get(dashboard::product_tile))
         .route("/assets/dashboard.css", get(dashboard::css))
         .route("/assets/dashboard.js", get(dashboard::javascript))
         .route("/assets/dashboard-login.js", get(dashboard::login_script))
+        .route("/assets/config-storage.js", get(dashboard::storage_script))
+        .route("/assets/config-storage.css", get(dashboard::storage_css))
         .layer(DefaultBodyLimit::max(4096))
+        .route(
+            "/dashboard/storage/preview",
+            post(storage::preview).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
         .route(
             "/dashboard/setup/vela/preview",
             post(preview_setup_vela).layer(DefaultBodyLimit::max(56 * 1024)),

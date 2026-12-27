@@ -5,6 +5,25 @@ mod strict_json;
 #[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/local_decision.rs"]
 mod local_decision;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/config_cli.rs"]
+mod config_cli;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/config_postgres.rs"]
+mod config_postgres;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/config_sqlite.rs"]
+mod config_sqlite;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/config_store.rs"]
+mod config_store;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/product_settings.rs"]
+mod product_settings;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/product_json_fields.rs"]
+mod product_json_fields;
 mod adaptive;
 mod audit;
 mod audit_identity;
@@ -36,6 +55,7 @@ mod hindsight;
 mod passthrough;
 mod request_logging;
 mod request_validation;
+mod settings_storage;
 mod upstream;
 mod validation;
 mod vela;
@@ -728,6 +748,7 @@ const CLI_HELP: &str = "Route OpenAI-compatible requests across your own inferen
   soulsteads-router --check-config CONFIG.yaml
   soulsteads-router reload CONFIG.yaml
   soulsteads-router status [CONFIG.yaml] [--json]
+  soulsteads-router storage [--config CONFIG.yaml] <status|sqlite|postgres|sync|pull|publish>
   soulsteads-router dashboard onboard PORT SETUP_CODE_FILE NEW_KEY_FILE
   soulsteads-router setup init [DIR] [--port PORT]
   soulsteads-router setup discover BASE_URL
@@ -757,7 +778,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         && command == "status"
         && matches!(flag.as_str(), "--help" | "-h")
     {
-        println!("Usage: soulsteads-router status [CONFIG.yaml] [--json]\nShow live endpoint health, available capacity and traffic. Defaults to the local user configuration.\n  --json   Print a machine-readable snapshot.");
+        println!(
+            "Usage: soulsteads-router status [CONFIG.yaml] [--json]\nShow live endpoint health, available capacity and traffic. Defaults to the local user configuration.\n  --json   Print a machine-readable snapshot."
+        );
         return Ok(());
     }
     if args.first().is_some_and(|arg| arg == "service") {
@@ -803,6 +826,9 @@ fn service_shutdown_signal()
 }
 
 async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    if args.first().is_some_and(|arg| arg == "storage") {
+        return settings_storage::cli(&args[1..]).await;
+    }
     if args.first().is_some_and(|arg| arg == "setup") {
         return first_endpoint::run(&args[1..]).await.map_err(Into::into);
     }

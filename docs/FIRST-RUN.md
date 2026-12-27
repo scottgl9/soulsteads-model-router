@@ -243,6 +243,39 @@ same directory as `config.yaml` for the inference request. The setup key
 grants the saved aliases. Use [a separate credential per workload](KEYS.md#give-one-workload-access-to-one-model)
 for regular use.
 
+### Share portable Router settings
+
+Use **Settings storage** in the signed-in operator console or the `storage`
+command. Storage includes the route health poll interval
+(`refresh_seconds`, 30–3600 seconds) and the route affinity lease interval
+(`affinity_lease_seconds`, 1–3600 seconds). Router continues to load its native
+policy file at startup. Routes, inference credentials, listener addresses and
+Vela choices are managed in that file.
+
+```bash
+soulsteads-router storage --config "$state/config.yaml" status
+soulsteads-router storage --config "$state/config.yaml" sqlite
+soulsteads-router storage --config "$state/config.yaml" sqlite --confirm REVIEW
+```
+
+Replace `REVIEW` with the exact confirmation printed by the preview. SQLite
+keeps a private copy beside the selected policy. To share the two values
+across installations, use a dedicated Router settings database with verified
+TLS and the `soulsteads_router_settings_owner` role. Keep the connection
+profile in a private mode-0600 file. Select the same scope on the installations
+that should share values.
+
+```bash
+soulsteads-router storage --config "$state/config.yaml" postgres \
+  --profile /absolute/private/router-postgres.json --scope team
+```
+
+Review the plan, then repeat with `--confirm REVIEW`. `storage sync` reviews
+a merge. Use `storage pull` or `storage publish` to review a chosen direction
+when both copies changed. Preview and status leave the policy in place. If an
+operation reports an unconfirmed save, inspect the local and stored copies
+before retrying. Restart Router after a confirmed review changes policy values.
+
 ### Connect Agent Harness or Messaging
 
 For a text-only trial on the same host, set the approved provider address and

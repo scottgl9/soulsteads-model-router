@@ -6,6 +6,7 @@
   <title>Model Router · Soulsteads</title>
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/assets/dashboard.css">
+  <link rel="stylesheet" href="/assets/config-storage.css">
 </head>
 <body class="router-dashboard">
   <a class="skip-link" href="#router-content">Skip to dashboard</a>
@@ -31,6 +32,7 @@
         <span class="nav-label">Policy</span>
         <a href="#routing-heading" data-view="routing"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h14M9 3v4m6 3v4m-5 3v4"/></svg>Routing policies</a>
         <a href="#alias-heading" data-view="aliases"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg>Model aliases</a>
+        <a id="storage-nav" href="#storage-heading" data-view="storage" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 4 16 4 16 0V5M4 12v7c0 4 16 4 16 0v-7"/></svg>Settings storage</a>
       </div>
       <div class="nav-group">
         <span class="nav-label">Diagnostics</span>
@@ -289,6 +291,11 @@
       <div id="alias-catalog" class="list" aria-live="polite"></div>
     </section>
 
+    <div id="storage-panel" class="panel route-detail" data-router-view="storage" hidden>
+      <div id="storage-heading" tabindex="-1"></div>
+      <p class="section-note">Review and share the route health poll and affinity lease intervals. Restart Router after applying a review that changes the policy.</p>
+    </div>
+
     <section class="details-grid" data-router-view="probes policy">
       <section class="panel" data-router-view="probes" aria-labelledby="probes-heading">
         <div class="section-heading"><div><p class="eyebrow">Qualification</p><h2 id="probes-heading" tabindex="-1">Recent probes</h2></div></div>
@@ -300,6 +307,7 @@
       </section>
     </section>
   </main>
+  <script src="/assets/config-storage.js"></script>
   <script src="/assets/dashboard.js"></script>
 </body>
 </html>

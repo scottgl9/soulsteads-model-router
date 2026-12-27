@@ -7,6 +7,38 @@
   const refreshButton = byId("refresh-button");
   const signoutButton = byId("signout-button");
   const sessionMode = document.body.hasAttribute("data-operator-session");
+  if (sessionMode && window.SoulsteadsConfigStorage) {
+    byId("storage-panel").hidden = false;
+    byId("storage-nav").hidden = false;
+    const requestStorage = async (endpoint, body) => {
+      const options = { credentials: "same-origin", cache: "no-store" };
+      if (body !== undefined) {
+        options.method = "POST";
+        options.headers = { "Content-Type": "application/json" };
+        options.body = JSON.stringify(body);
+      }
+      const response = await fetch(`/dashboard/storage/${endpoint}`, options);
+      if (response.status === 204) return;
+      const reply = await response.json();
+      if (!response.ok) {
+        const error = new Error("Settings storage operation failed");
+        if (typeof reply.error === "string") error.publicMessage = reply.error;
+        throw error;
+      }
+      return reply;
+    };
+    window.SoulsteadsConfigStorage.mount(byId("storage-heading"), {
+      product: "router",
+      status: () => requestStorage("status"),
+      preview: intent => requestStorage("preview", intent),
+      apply: ticket => requestStorage("apply", { ticket }),
+      cancel: ticket => requestStorage("cancel", { ticket }),
+      labels: {
+        refresh_seconds: "Route health poll interval (seconds)",
+        affinity_lease_seconds: "Route affinity lease (seconds)",
+      },
+    });
+  }
   const notice = byId("notice");
   const connection = byId("connection-state");
   const lastUpdated = byId("last-updated");
