@@ -78,6 +78,19 @@ class DebianPackageTests(unittest.TestCase):
         self.assertNotEqual(blocked.returncode, 0)
         self.assertFalse(list((root / 'bad-output').glob('*.deb')))
 
+    def test_default_maintainer_is_the_soulsteads_project_contact(self):
+        script = ROOT / 'scripts/package-deb.py'
+        command = ['env', '-u', 'SOULSTEADS_DEB_MAINTAINER_EMAIL',
+                   'python3', '-B', str(script), str(self.bundle), str(self.root / 'output')]
+        result = subprocess.run(command, cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        package = Path(result.stdout.strip())
+        self.assertTrue(package.is_file())
+        self.assertEqual(
+            subprocess.check_output(['dpkg-deb', '-f', package, 'Maintainer'], text=True).strip(),
+            'Soulsteads <soulsteads@gmail.com>',
+        )
+
     def test_invalid_maintainer_refuses_before_creating_package_output(self):
         script = ROOT / 'scripts/package-deb.py'
         for index, email in enumerate((

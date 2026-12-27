@@ -8,18 +8,15 @@ Build an amd64 or arm64 `.deb` from a native Git checkout on Debian 13 or Ubuntu
 `build-essential`, `binutils`, `pkg-config`, `cmake`, `libssl-dev`, `dpkg`,
 `python3` (3.11 or newer), and Rust 1.100.0 via `rustup`.
 Router packaging also needs `jq`, `openssl`, and `systemd-analyze` for offline checks.
-Set `public_package_contact` to the public email address for the package maintainer.
-The address is written to the package's `Maintainer` field; do not use a private address.
-Use a plain ASCII mailbox such as `packages@example.invalid` (a placeholder, not a contact).
-The local part supports letters, digits, `_`, `%`, `+`, and `-`, with dots only
-between nonempty parts. The domain needs at least two dot-separated DNS labels,
-using letters, digits, and internal hyphens. Limits are 64 characters for the
-local part, 63 per domain label, and 254 for the whole mailbox. Do not add a
-display name or angle brackets.
 
 ```sh
-SOULSTEADS_DEB_MAINTAINER_EMAIL="$public_package_contact" scripts/build-deb.sh dist/debian
+scripts/build-deb.sh dist/debian
 ```
+
+By default, the package's `Maintainer` field uses the public Soulsteads project
+contact, as do official releases. For a custom local build, set
+`SOULSTEADS_DEB_MAINTAINER_EMAIL` to a public plain ASCII mailbox without a display
+name or angle brackets. Do not use a private address.
 
 The package installs `soulsteads-router` under `/usr/bin` and preserves the release
 license and dependency notices. Install it with `sudo apt install ./dist/debian/*.deb`

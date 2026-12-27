@@ -14,6 +14,7 @@ PACKAGE = 'soulsteads-model-router'
 BINARY = 'soulsteads-router'
 EXTRA = ['LiteLLM-LICENSE.txt']
 DESCRIPTION = 'OpenAI-compatible router for inference servers'
+DEFAULT_MAINTAINER_EMAIL = 'soulsteads@gmail.com'
 ROOT = Path(__file__).resolve().parents[1]
 
 # Debian 13/Ubuntu 24.04 package names for the native GNU/Linux ABI. Stop
@@ -73,7 +74,7 @@ def main():
     parser.add_argument('bundle', type=Path, help='staged release bundle directory')
     parser.add_argument('output', type=Path, help='directory for the .deb')
     args = parser.parse_args()
-    maintainer_email = os.environ.get('SOULSTEADS_DEB_MAINTAINER_EMAIL', '')
+    maintainer_email = os.environ.get('SOULSTEADS_DEB_MAINTAINER_EMAIL', DEFAULT_MAINTAINER_EMAIL)
     local, _, domain = maintainer_email.partition('@')
     labels = domain.split('.')
     if (
