@@ -114,6 +114,12 @@ class DebianPackageTests(unittest.TestCase):
         script = self.root / 'scripts/package-deb.py'
         script.parent.mkdir()
         shutil.copyfile(ROOT / 'scripts/package-deb.py', script)
+        # Keep the fixture packager's production verified-component inputs;
+        # only the Cargo version manifest is substituted below.
+        shutil.copyfile(ROOT / 'scripts/platform_components.py',
+                        script.parent / 'platform_components.py')
+        shutil.copytree(ROOT / 'vendor/soulsteads-platform',
+                        self.root / 'vendor/soulsteads-platform')
         manifest = self.root / 'Cargo.toml'
         output = self.root / 'output'
         final = '1.2.3-1'

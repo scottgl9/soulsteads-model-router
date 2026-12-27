@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,11 @@ EXTRA = ['LiteLLM-LICENSE.txt']
 DESCRIPTION = 'OpenAI-compatible router for inference servers'
 DEFAULT_MAINTAINER_EMAIL = 'soulsteads@gmail.com'
 ROOT = Path(__file__).resolve().parents[1]
+
+# Verify the reviewed vendored component before use. Product keeps tool
+# invocation, architecture checks and all packaging policy.
+_PLATFORM_ELF = runpy.run_path(str(Path(__file__).resolve().with_name("platform_components.py")))["load_component"]("python-elf-projection")
+READELF_TEXT_LIMIT = 16 * 1024 * 1024
 
 # Debian 13/Ubuntu 24.04 package names for the native GNU/Linux ABI. Stop
 # rather than guessing if the release binary gains a new library dependency.
@@ -48,18 +54,12 @@ def elf_dependencies(binary):
     architecture = architectures.get(machine[1]) if machine else None
     if not architecture:
         raise SystemExit('Expected an amd64 or arm64 GNU/Linux release executable')
-    needed = set(re.findall(r'\(NEEDED\).*?\[(.*?)\]', elf))
-    if unknown := needed - SONAMES.keys():
-        raise SystemExit('Unknown ELF dependencies: ' + ', '.join(sorted(unknown)))
-    packages = {SONAMES[soname] for soname in needed}
-    for prefix, package in [('GLIBC', 'libc6'), ('OPENSSL', 'libssl3t64')]:
-        versions = re.findall(rf'\b{prefix}_([0-9]+(?:\.[0-9]+)+)\b', elf)
-        if prefix == 'GLIBC' and 'GLIBC_ABI_DT_RELR' in elf:
-            versions.append('2.36')
-        if versions and package in packages:
-            floor = max(versions, key=lambda v: tuple(map(int, v.split('.'))))
-            packages.remove(package)
-            packages.add(f'{package} (>= {floor})')
+    packages = _PLATFORM_ELF["project_needed_packages"](
+        elf, sonames=SONAMES,
+        version_rules=(("GLIBC", "libc6"), ("OPENSSL", "libssl3t64")),
+        abi_floor_markers=(("GLIBC", "GLIBC_ABI_DT_RELR", "2.36"),),
+        max_text_chars=READELF_TEXT_LIMIT,
+    )
     return architecture, ', '.join(sorted(packages | {'ca-certificates'}))
 
 

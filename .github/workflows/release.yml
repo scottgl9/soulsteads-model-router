@@ -18,6 +18,11 @@ on:
       - scripts/build-deb.sh
       - scripts/package-deb.py
       - scripts/release-manifest.py
+      - scripts/platform_components.py
+      - vendor/soulsteads-platform/**
+      - vendor/soulsteads-platform.NOTICE
+      - vendor/README.md
+      - tests/test_platform_components.py
       - Cargo.toml
       - Cargo.lock
   pull_request:
@@ -28,6 +33,11 @@ on:
       - scripts/build-deb.sh
       - scripts/package-deb.py
       - scripts/release-manifest.py
+      - scripts/platform_components.py
+      - vendor/soulsteads-platform/**
+      - vendor/soulsteads-platform.NOTICE
+      - vendor/README.md
+      - tests/test_platform_components.py
       - tests/test_debian_package.py
       - 'tests/test_release_*.py'
       - tests/release_request_logging.py
@@ -85,6 +95,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$GITHUB_REF" == refs/heads/main && "$EXPECTED_SHA" == "$actual" ]]
           fi
+      - name: Verify pinned Platform build components
+        run: python3 -B tests/test_platform_components.py
       - name: Test release and notice handling
         run: python3 -B -m unittest discover -s tests -p 'test_release_*.py' -v
       - name: Prepare native compiler and Debian tools
