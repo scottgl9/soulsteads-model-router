@@ -23,7 +23,7 @@ on:
       - scripts/release-manifest.py
       - scripts/platform_components.py
       - vendor/soulsteads-platform/**
-      - vendor/soulsteads-platform.NOTICE
+      - NOTICE
       - vendor/README.md
       - tests/test_platform_components.py
       - Cargo.toml
@@ -41,7 +41,6 @@ on:
       - scripts/release-manifest.py
       - scripts/platform_components.py
       - vendor/soulsteads-platform/**
-      - vendor/soulsteads-platform.NOTICE
       - vendor/README.md
       - tests/test_platform_components.py
       - tests/test_debian_package.py

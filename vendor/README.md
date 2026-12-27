@@ -4,8 +4,7 @@ This source bundle provides the shared pure Python release and ELF
 projection helpers. It is not a Rust dependency and contains no runtime
 fetch. The vendored files are exact committed public source from
 [Platform ea2e08ec](https://github.com/soulsteads/soulsteads-platform/tree/ea2e08ec4a86508fa34d7a32b639c0ee8504b59a),
-under Apache-2.0 (see the repository LICENSE and the preserved
-soulsteads-platform.NOTICE beside the verified bundle).
+under Apache-2.0 (see the repository LICENSE and NOTICE).
 
 The exact reviewed manifest SHA-256 is
 1772100048a0da75c0a3257b41cf505bb62a2e31a5c0b190460bb51e3805b078.
