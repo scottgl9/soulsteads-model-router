@@ -234,6 +234,17 @@ soulsteads-router --check-config "$state/config.yaml"
 SOULSTEADS_ROUTER_FIRST_ENDPOINT=1 soulsteads-router "$state/config.yaml"
 ```
 
+You can also name the policy explicitly with
+`soulsteads-router --config "$state/config.yaml" --check-config` or
+`soulsteads-router --config "$state/config.yaml"`. To inspect a running
+instance from a second terminal, use
+`soulsteads-router status --config "$state/config.yaml"`.
+
+If you stop a live endpoint check, rerun setup with the same destination.
+Router publishes the final directory only after its policy and client key
+are ready. If the destination exists, check and reuse its saved policy, or
+choose a different directory.
+
 If you exported the console settings above, **Model endpoints** shows whether
 the saved configuration matches the running Router. Check **Routes** separately
 to see whether a loaded endpoint is ready to serve. Once the config is active,

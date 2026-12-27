@@ -34,6 +34,7 @@ mod codex_auth;
 #[cfg(test)]
 mod codex_cli_auth_tests;
 mod config;
+mod config_cli_args;
 mod copilot;
 mod copilot_auth;
 mod dashboard;
@@ -745,8 +746,10 @@ async fn current_metrics(State(app): State<Arc<AppState>>, headers: HeaderMap) -
 
 const CLI_HELP: &str = "Route OpenAI-compatible requests across your own inference servers.\nValidate a configuration before starting: soulsteads-router --check-config CONFIG.yaml\nOperator guides: https://github.com/soulsteads/soulsteads-model-router/tree/main/docs\n\nUsage:
   soulsteads-router CONFIG.yaml
+  soulsteads-router --config CONFIG.yaml
   soulsteads-router --check-config CONFIG.yaml
-  soulsteads-router reload CONFIG.yaml
+  soulsteads-router --config CONFIG.yaml --check-config
+  soulsteads-router reload [--config] CONFIG.yaml
   soulsteads-router status [CONFIG.yaml] [--json]
   soulsteads-router storage [--config CONFIG.yaml] <status|sqlite|postgres|sync|pull|publish>
   soulsteads-router dashboard onboard PORT SETUP_CODE_FILE NEW_KEY_FILE
@@ -775,14 +778,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if let [command, flag] = args.as_slice()
-        && command == "status"
         && matches!(flag.as_str(), "--help" | "-h")
     {
-        println!(
-            "Usage: soulsteads-router status [CONFIG.yaml] [--json]\nShow live endpoint health, available capacity and traffic. Defaults to the local user configuration.\n  --json   Print a machine-readable snapshot."
-        );
-        return Ok(());
+        if command == "status" {
+            println!(
+                "Usage: soulsteads-router status [CONFIG.yaml] [--json]\n       soulsteads-router status --config CONFIG.yaml [--json]\nShow live endpoint health, available capacity and traffic. Defaults to the local user configuration.\n  --json   Print a machine-readable snapshot."
+            );
+            return Ok(());
+        }
+        if command == "reload" {
+            println!(
+                "Usage: soulsteads-router reload [--config] CONFIG.yaml\nReview and load the permitted policy changes into the running Router."
+            );
+            return Ok(());
+        }
     }
+    let args = config_cli_args::normalize(args)?;
     if args.first().is_some_and(|arg| arg == "service") {
         return service::run(&args[1..]);
     }
@@ -891,11 +902,7 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         println!("soulsteads-router policy reloaded");
         return Ok(());
     }
-    let (check, path) = match args.as_slice() {
-        [path] => (false, PathBuf::from(path)),
-        [flag, path] if flag == "--check-config" => (true, PathBuf::from(path)),
-        _ => return Err("usage: soulsteads-router [--check-config|reload] CONFIG.yaml | status [CONFIG.yaml] [--json] | keys ...".into()),
-    };
+    let (check, path) = config_cli_args::policy(args)?;
     if check {
         let policy = config::load(&path)?;
         validate_control_paths(&path, policy.config.key_store.as_deref().map(Path::new))?;
@@ -914,9 +921,16 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     validate_control_paths(&path, policy_socket_store.as_deref().map(Path::new))?;
     let app_state = Arc::new(AppState::new(path.clone(), policy)?);
     let runtime = app_state.current();
-    info!(build_source_sha256=audit_identity::BUILD, build_source_revision=env!("SOULSTEADS_ROUTER_SOURCE_REVISION"), build_source_state=env!("SOULSTEADS_ROUTER_SOURCE_STATE"), policy_sha256=%runtime.policy_digest, policy_generation=runtime.policy_generation, "policy activated");
     let address = SocketAddr::new(runtime.policy.config.bind, runtime.policy.config.port);
-    let listener = tokio::net::TcpListener::bind(address).await?;
+    let listener = tokio::net::TcpListener::bind(address).await.map_err(|error| {
+        if error.kind() == io::ErrorKind::AddrInUse {
+            io::Error::new(error.kind(), format!(
+                "Router cannot listen on {address} because the address is in use. Stop the existing listener or choose an unused policy port."
+            ))
+        } else {
+            error
+        }
+    })?;
     let dashboard = dashboard_auth::from_env(app_state.clone())
         .await
         .map_err(std::io::Error::other)?;
@@ -930,6 +944,7 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let (policy_control, policy_socket) =
         bind_policy_control(&path, policy_socket_store.as_deref().map(Path::new))?;
     let policy_control_guard = ControlSocketGuard::new(policy_socket)?;
+    info!(build_source_sha256=audit_identity::BUILD, build_source_revision=env!("SOULSTEADS_ROUTER_SOURCE_REVISION"), build_source_state=env!("SOULSTEADS_ROUTER_SOURCE_STATE"), policy_sha256=%runtime.policy_digest, policy_generation=runtime.policy_generation, "policy activated");
     tokio::spawn(policy_control_loop(app_state.clone(), policy_control));
     tokio::spawn(refresh_loop(app_state.clone()));
     let app = Router::new()

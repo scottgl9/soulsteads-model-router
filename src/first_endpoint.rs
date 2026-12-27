@@ -13,7 +13,7 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
+            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -1249,34 +1249,86 @@ fn initialize(path: &Path, managed: &ManagedSetup) -> io::Result<PathBuf> {
     let bytes = policy(&dir_path, managed, true)?;
     let key = format!("{}\n", random_token()?);
     let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
-    // SAFETY: name is one NUL-terminated leaf beneath the live parent FD.
-    if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::AlreadyExists {
-            return Err(io::Error::new(
-                error.kind(),
-                format!(
-                    "{} already exists; start the existing config or choose a new setup directory",
-                    dir_path.display()
-                ),
-            ));
-        }
-        return Err(error);
-    }
-    let dir = open_child(&parent, &name, libc::O_DIRECTORY | libc::O_RDONLY)?;
+    // Publish the private policy and credential together, after both are durable.
+    // The staging directory is never an accepted setup destination.
+    let stage = tempfile::Builder::new()
+        .prefix(".router-setup-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&root)?;
+    let stage_name = CString::new(
+        stage
+            .path()
+            .file_name()
+            .ok_or_else(|| invalid("Invalid setup staging path"))?
+            .as_bytes(),
+    )
+    .map_err(io::Error::other)?;
+    let dir = open_child(&parent, &stage_name, libc::O_DIRECTORY | libc::O_RDONLY)?;
     let created = dir.metadata()?;
+    let staged_identity = fs::symlink_metadata(stage.path())?;
     if created.uid() != uid() || created.mode() & 0o077 != 0 {
         return Err(invalid(
             "Router setup directory must be private and owned by you",
         ));
     }
+    if (created.dev(), created.ino()) != (staged_identity.dev(), staged_identity.ino()) {
+        return Err(conflict());
+    }
+    dir.set_permissions(fs::Permissions::from_mode(0o700))?;
     write_new(&dir, KEY, key.as_bytes())?;
     write_new(&dir, CONFIG, &bytes)?;
     dir.sync_all()?;
+    let (rebound_root, rebound_parent) = trusted_directory(&root)?;
+    let held_parent = parent.metadata()?;
+    let rebound_parent = rebound_parent.metadata()?;
+    let staged =
+        open_child(&parent, &stage_name, libc::O_DIRECTORY | libc::O_RDONLY)?.metadata()?;
+    if rebound_root != root
+        || (held_parent.dev(), held_parent.ino()) != (rebound_parent.dev(), rebound_parent.ino())
+        || (created.dev(), created.ino()) != (staged.dev(), staged.ino())
+    {
+        return Err(conflict());
+    }
+    publish_initial(&parent, &stage_name, &name).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "{} already exists; start the existing config or choose a new setup directory",
+                    dir_path.display()
+                ),
+            )
+        } else {
+            error
+        }
+    })?;
+    // The destination now owns the directory. Do not remove a replacement
+    // that happens to appear later at the old staging name.
+    let _ = stage.keep();
     parent.sync_all()?;
     println!("Router config: {}", dir_path.join("config.yaml").display());
     println!("Client key file: {}", dir_path.join("client.key").display());
     Ok(dir_path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn publish_initial(parent: &File, stage: &CStr, destination: &CStr) -> io::Result<()> {
+    rustix::fs::renameat_with(
+        parent,
+        stage,
+        parent,
+        destination,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn publish_initial(_parent: &File, _stage: &CStr, _destination: &CStr) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Native setup publication requires Linux or macOS",
+    ))
 }
 
 fn default_setup_directory() -> io::Result<PathBuf> {

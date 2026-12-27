@@ -512,6 +512,62 @@ def run(binary, parent, port):
     print("PASS: owner-only save, chat model filtering and proof, cloud consent, restart, and offline CLI")
 
 
+def run_interrupted_setup(binary, parent):
+    started, release = Event(), Event()
+
+    class SlowDiscovery(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            started.set()
+            release.wait(timeout=10)
+            self.send_response(503)
+            try:
+                self.end_headers()
+            except BrokenPipeError:
+                pass
+
+    destination = parent / "interrupted"
+    port = unused_port()
+    with ThreadingHTTPServer(("127.0.0.1", 0), SlowDiscovery) as slow:
+        worker = Thread(target=slow.serve_forever, daemon=True)
+        worker.start()
+        command = [binary, "setup", "auto", f"http://127.0.0.1:{slow.server_port}",
+                   "--directory", str(destination), "--port", str(port)]
+        try:
+            with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+                assert started.wait(timeout=5), "discovery did not start"
+                process.send_signal(signal.SIGINT)
+                assert process.wait(timeout=5) != 0
+        finally:
+            release.set()
+            slow.shutdown()
+            worker.join(timeout=5)
+    assert not destination.exists()
+    with auto_backend("retry-fixture") as backend:
+        command[3] = f"http://127.0.0.1:{backend.server_port}"
+        repeated = subprocess.run(command, check=True, capture_output=True, text=True, timeout=20)
+        assert "Start Router:" in repeated.stdout
+    assert {file.name for file in destination.iterdir()} == {"config.yaml", "client.key"}
+    assert not list(parent.glob(".router-setup-*"))
+    original = {file.name: file.read_bytes() for file in destination.iterdir()}
+    conflict = subprocess.run([binary, "setup", "init", destination, "--port", str(port)],
+                              capture_output=True, text=True, timeout=10)
+    assert conflict.returncode != 0 and "already exists" in conflict.stderr
+    assert {file.name: file.read_bytes() for file in destination.iterdir()} == original
+    assert not list(parent.glob(".router-setup-*"))
+    empty = parent / "already-created"
+    empty.mkdir(mode=0o700)
+    original_directory = empty.stat().st_ino
+    conflict = subprocess.run([binary, "setup", "init", empty, "--port", str(port)],
+                              capture_output=True, text=True, timeout=10)
+    assert conflict.returncode != 0 and "already exists" in conflict.stderr
+    assert not list(empty.iterdir()) and empty.stat().st_ino == original_directory
+    assert not list(parent.glob(".router-setup-*"))
+    print("PASS: interrupted discovery leaves no destination; retry publishes both files without replacing a saved policy")
+
+
 def run_online_cli(binary, parent, upstream_port):
     home = parent / "cli-home"
     home.mkdir(mode=0o700)
@@ -943,6 +999,7 @@ if __name__ == "__main__":
         parent = Path(directory).resolve()
         run(binary, parent, first)
         run_online_cli(binary, parent, first)
+        run_interrupted_setup(binary, parent)
         run_auto_pool(binary, parent)
         run_auto_concurrency(binary, parent)
         run_vela_routing(binary, parent)
