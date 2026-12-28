@@ -71,10 +71,16 @@ server can handle your workload; Soulsteads Router also runs serving probes.
 
 ## 1. Build
 
+From the repository root, `./build.sh` builds the locked release profile and
+reuses Cargo's incremental cache. It does not install anything by default. To
+copy the binary into a directory you explicitly choose, run
+`./build.sh --install-dir /path/to/bin` (requires Python 3). A different existing
+binary is not silently overwritten. `./build.sh --help` lists the options.
+
 From the repository root:
 
 ```sh
-cargo build --release --locked
+./build.sh
 cargo test --locked
 ```
 

@@ -42,3 +42,9 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
   --component rust-systemd-literal \
   --component rust-user-service --component rust-private-service \
   --manifest-sha256 "$PLATFORM_MANIFEST_SHA256"
+
+# Independently reviewed source-only developer build helper (not the runtime gitlink).
+# Platform cc6410ff3541553e01b439a13b464e6fe24d865a; manifest SHA-256:
+# 3acb9dde07738eebe58d3f11fbcb55e620de1c2619c4439c6dd1fc27977f0f2e
+printf '%s  %s\n' '63f909549c59d375affb37ab40a3cf3dc72198af565256afda91589af4079866' 'vendor/soulsteads-build.sha256' | shasum -a 256 -c -
+(cd vendor && shasum -a 256 -c soulsteads-build.sha256)
