@@ -25,11 +25,12 @@ struct Account {
     home: PathBuf,
 }
 
-const USAGE: &str = "usage: soulsteads-router service install [--user [--dashboard | --dashboard-port PORT] | --system --run-as USER] [--dry-run]";
+const USAGE: &str = "usage: soulsteads-router service install [--user [--dashboard | --dashboard-port PORT] | --system --run-as USER] [--dry-run] [--require-setup-code]";
 
 struct Dashboard {
     port: u16,
     state: PathBuf,
+    require_setup_code: bool,
 }
 
 impl Dashboard {
@@ -40,21 +41,26 @@ impl Dashboard {
         Ok(Self {
             port,
             state: directory.join("dashboard"),
+            require_setup_code: false,
         })
     }
 
-    fn environment(&self) -> Result<[(&'static str, String); 3], String> {
+    fn environment(&self) -> Result<Vec<(&'static str, String)>, String> {
         let state = self
             .state
             .to_str()
             .ok_or("dashboard paths must be valid UTF-8")?;
-        Ok([
+        let mut result = vec![
             ("SOULSTEADS_ROUTER_DASHBOARD_PORT", self.port.to_string()),
             ("SOULSTEADS_ROUTER_DASHBOARD_STATE_DIR", state.to_owned()),
             // Existing first-endpoint checks still require a managed file and
             // a local operator without proxy, Manager or routing-reload mode.
             ("SOULSTEADS_ROUTER_FIRST_ENDPOINT", "1".to_owned()),
-        ])
+        ];
+        if self.require_setup_code {
+            result.push(("SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE", "1".to_owned()));
+        }
+        Ok(result)
     }
 }
 
@@ -63,6 +69,7 @@ struct Install {
     run_as: Option<String>,
     dry_run: bool,
     dashboard_port: Option<u16>,
+    require_setup_code: bool,
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -70,7 +77,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         || matches!(args, [action, flag] if action == "install" && (flag == "--help" || flag == "-h"))
     {
         println!(
-            "{USAGE}\n\nInstall a service definition without starting it. The default is a user service.\n  --dashboard             Include the local operator console on port 4012.\n  --dashboard-port PORT   Include the console on a different port.\n                          Managed setups allow endpoint editing after sign-in.\n  --dry-run               Preview the unit without creating files."
+            "{USAGE}\n\nInstall a service definition without starting it. The default is a user service.\n  --dashboard             Include the local operator console on port 4012.\n  --dashboard-port PORT   Include the console on a different port.\n                          Managed setups allow endpoint editing after sign-in.\n  --require-setup-code    Require the host setup code for first enrollment.\n  --dry-run               Preview the unit without creating files."
         );
         return Ok(());
     }
@@ -95,10 +102,13 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Scope::User => absolute_clean(&crate::layout::user_policy()?)?,
         Scope::System => PathBuf::from(crate::layout::SYSTEM_CONFIG),
     };
-    let dashboard = install
+    let mut dashboard = install
         .dashboard_port
         .map(|port| Dashboard::for_policy(&config, port))
         .transpose()?;
+    if let Some(dashboard) = &mut dashboard {
+        dashboard.require_setup_code = install.require_setup_code;
+    }
     let (directory, name, unit) = if cfg!(target_os = "macos") {
         if install.scope == Scope::System {
             return Err("macOS service install supports a per-user LaunchAgent; use --user".into());
@@ -156,10 +166,18 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "After starting Router, open http://127.0.0.1:{}/dashboard",
             console.port
         );
-        println!(
-            "For a new operator account, read the one-time code privately from {}.",
-            console.state.join("setup-code").display()
-        );
+        if console.require_setup_code {
+            println!(
+                "For a new operator account, read the one-time code privately from {}.",
+                console.state.join("setup-code").display()
+            );
+        } else {
+            println!(
+                "For a new local operator account, open {} on this computer after starting Router. If it expires, use the private code in {}.",
+                console.state.join("open-setup.html").display(),
+                console.state.join("setup-code").display()
+            );
+        }
     }
     if install.scope == Scope::User && cfg!(target_os = "linux") {
         println!(
@@ -179,6 +197,7 @@ fn parse(args: &[String]) -> Result<Install, String> {
     let mut dry_run = false;
     let mut dashboard_port = None;
     let mut scope_set = false;
+    let mut require_setup_code = false;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -221,12 +240,16 @@ fn parse(args: &[String]) -> Result<Install, String> {
                 });
             }
             "--dry-run" if !dry_run => dry_run = true,
+            "--require-setup-code" if !require_setup_code => require_setup_code = true,
             _ => return Err(USAGE.into()),
         }
         index += 1;
     }
     if scope == Scope::User && run_as.is_some() {
         return Err("--run-as is only valid with --system".into());
+    }
+    if require_setup_code && dashboard_port.is_none() {
+        return Err("--require-setup-code requires --dashboard or --dashboard-port.".into());
     }
     if dashboard_port.is_some() && scope != Scope::User {
         return Err("The local dashboard option requires a user service.".into());
@@ -236,6 +259,7 @@ fn parse(args: &[String]) -> Result<Install, String> {
         run_as,
         dry_run,
         dashboard_port,
+        require_setup_code,
     })
 }
 
@@ -602,6 +626,12 @@ mod tests {
         let parse_args =
             |args: &[&str]| parse(&args.iter().map(|v| v.to_string()).collect::<Vec<_>>());
         assert!(parse_args(&["install"]).unwrap().dashboard_port.is_none());
+        assert!(parse_args(&["install", "--require-setup-code"]).is_err());
+        assert!(
+            parse_args(&["install", "--dashboard", "--require-setup-code"])
+                .unwrap()
+                .require_setup_code
+        );
         assert_eq!(
             parse_args(&["install", "--dashboard"])
                 .unwrap()
@@ -619,17 +649,20 @@ mod tests {
         }
         let binary = Path::new("/bin/router");
         let config = Path::new("/home/a & $50%/router/config.yaml");
-        let console = Dashboard::for_policy(config, 4408).unwrap();
+        let mut console = Dashboard::for_policy(config, 4408).unwrap();
+        console.require_setup_code = true;
         let home = Path::new("/home/a");
         let unit = unit_text(binary, config, Scope::User, None, home, Some(&console)).unwrap();
         assert!(
             unit.contains("SOULSTEADS_ROUTER_DASHBOARD_STATE_DIR=/home/a & $50%%/router/dashboard")
         );
         assert!(unit.contains("SOULSTEADS_ROUTER_DASHBOARD_PORT=4408"));
+        assert!(unit.contains("SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE=1"));
         assert!(unit.contains("UMask=0077"));
         let plist = launchd_plist(binary, config, home, Some(&console)).unwrap();
         assert!(plist.contains("/home/a &amp; $50%/router/dashboard"));
         assert!(plist.contains("SOULSTEADS_ROUTER_DASHBOARD_PORT</key><string>4408"));
+        assert!(plist.contains("SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE</key><string>1"));
         assert!(!unit.contains("setup-code"));
         assert!(!plist.contains("client.key"));
     }

@@ -48,6 +48,7 @@ struct Console {
     storage_reviews: crate::config_reviews::Reviews<[u8; 32], storage::Review>,
     storage_worker: Semaphore,
     first_endpoint: bool,
+    local_registration: Option<crate::local_registration::Registration>,
     endpoint_checks: Semaphore,
     manager_origin: Option<String>,
     launches: Mutex<HashMap<[u8; 32], Instant>>,
@@ -65,6 +66,12 @@ struct Console {
 type Shared = Arc<Console>;
 
 impl Console {
+    fn local_port(&self) -> u16 {
+        self.authority
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse().ok())
+            .unwrap_or(0)
+    }
     fn signed_in(&self, headers: &HeaderMap) -> bool {
         let Some(key) = cookie_digest(headers) else {
             return false;
@@ -163,7 +170,28 @@ async fn browser_boundary(State(console): State<Shared>, request: Request, next:
             .is_some_and(|origin| exact_header(request.headers(), header::ORIGIN, origin)),
         _ => !write || exact_header(request.headers(), header::ORIGIN, &console.origin),
     };
-    let mut response = if !valid_host || !request_origin {
+    let local_open = request.method() == Method::POST
+        && request
+            .uri()
+            .path_and_query()
+            .is_some_and(|p| p.as_str() == crate::local_registration::PATH)
+        && request.uri().authority().is_none()
+        && console.needs_setup.load(Ordering::Acquire)
+        && console
+            .local_registration
+            .as_ref()
+            .is_some_and(|r| r.pending())
+        && crate::local_registration::permits_open(
+            true,
+            console.local_port(),
+            request
+                .headers()
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_bytes())),
+        );
+    let mut response = if (request.uri().path() == crate::local_registration::PATH && !local_open)
+        || (!local_open && (!valid_host || !request_origin))
+    {
         problem(
             StatusCode::FORBIDDEN,
             "Use the local operator console origin.",
@@ -177,11 +205,40 @@ async fn browser_boundary(State(console): State<Shared>, request: Request, next:
     response
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenSetup {
+    ticket: String,
+}
+async fn open_local_setup(
+    State(console): State<Shared>,
+    axum::Form(form): axum::Form<OpenSetup>,
+) -> Response {
+    let Some(registration) = &console.local_registration else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match registration.exchange(&form.ticket) {
+        Ok(Some(grant)) if grant.len() == 64 && grant.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            dashboard::local_setup_page(&grant)
+        }
+        Ok(_) => StatusCode::UNAUTHORIZED.into_response(),
+        Err(_) => unavailable(),
+    }
+}
+
 async fn page(State(console): State<Shared>, headers: HeaderMap) -> Response {
     if console.signed_in(&headers) {
         return dashboard::account_page(console.first_endpoint);
     }
-    dashboard::login_page(console.needs_setup.load(Ordering::Acquire))
+    let needs_setup = console.needs_setup.load(Ordering::Acquire);
+    dashboard::login_page_pending(
+        needs_setup,
+        needs_setup
+            && console
+                .local_registration
+                .as_ref()
+                .is_some_and(|r| r.pending()),
+    )
 }
 
 #[derive(Deserialize)]
@@ -237,7 +294,19 @@ async fn authenticate(
         let accounts = worker.accounts.lock().map_err(|_| LoginError::Internal)?;
         match code {
             Some(code) => {
-                accounts.setup(&code, &username, &password)?;
+                if worker
+                    .local_registration
+                    .as_ref()
+                    .and_then(|r| r.proof(&code))
+                    .is_some()
+                {
+                    accounts.setup_local(&username, &password)?;
+                } else {
+                    accounts.setup(&code, &username, &password)?;
+                }
+                if let Some(registration) = &worker.local_registration {
+                    registration.finish();
+                }
                 worker.needs_setup.store(false, Ordering::Release);
                 Ok(())
             }
@@ -1224,12 +1293,34 @@ pub(super) async fn from_env(
         launch_directory(&dir)?;
     }
     let accounts = Accounts::open(&dir)?;
+    let require_code = match env::var("SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE").as_deref() {
+        Ok("1") => true,
+        Ok("0") | Err(env::VarError::NotPresent) => false,
+        _ => {
+            return Err(
+                io::Error::other("set SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE to 0 or 1").into(),
+            );
+        }
+    };
+    let local_enabled = first_endpoint && mode.password() && !require_code;
+    if accounts.is_new() && local_enabled {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| io::Error::other("random source unavailable"))?;
+        let ticket: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        crate::local_registration::publish(&dir, port, &ticket, "router")?;
+    }
+    let local_registration = if local_enabled && accounts.needs_setup()? {
+        crate::local_registration::Registration::load(&dir, port, "router")?
+    } else {
+        None
+    };
     let needs_setup = AtomicBool::new(accounts.needs_setup()?);
     let console = Arc::new(Console {
         routing_review,
         storage_reviews: Default::default(),
         storage_worker: Semaphore::new(1),
         first_endpoint,
+        local_registration,
         endpoint_checks: Semaphore::new(ENDPOINT_CHECK_LIMIT),
         manager_origin,
         launches: Mutex::new(HashMap::new()),
@@ -1253,6 +1344,10 @@ pub(super) async fn from_env(
         None
     };
     let router = Router::new()
+        .route(
+            crate::local_registration::PATH,
+            post(open_local_setup).layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/", get(|| async { Redirect::to("/dashboard") }))
         .route("/dashboard", get(page))
         .route("/dashboard/auth-options", get(auth_options))
@@ -1412,6 +1507,9 @@ async fn setup_key(State(console): State<Shared>, Json(setup): Json<KeySetup>) -
             .as_ref()
             .map(|p| (p.username.as_str(), p.password.as_str()));
         accounts.setup_key(&setup.code, login, verifier)?;
+        if let Some(registration) = &worker.local_registration {
+            registration.finish();
+        }
         worker.needs_setup.store(false, Ordering::Release);
         Ok::<(), LoginError>(())
     })

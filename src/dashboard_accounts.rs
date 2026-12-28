@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -28,6 +28,7 @@ pub(super) struct Accounts {
     db: Connection,
     code_file: PathBuf,
     _directory_lock: File,
+    new: bool,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -120,6 +121,7 @@ impl Accounts {
             db,
             code_file,
             _directory_lock: directory_lock,
+            new,
         };
         if accounts.needs_setup()? {
             private(&accounts.code_file, false)?;
@@ -128,6 +130,38 @@ impl Accounts {
             accounts.remove_code();
         }
         Ok(accounts)
+    }
+
+    pub(super) fn is_new(&self) -> bool {
+        self.new
+    }
+
+    // Used only after the local one-use grant has been verified. The regular
+    // setup transaction still checks the durable manual verifier atomically.
+    pub(super) fn setup_local(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> std::result::Result<(), LoginError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(&self.code_file)
+            .map_err(|_| LoginError::Internal)?;
+        let meta = file.metadata().map_err(|_| LoginError::Internal)?;
+        if !meta.is_file()
+            || meta.uid() != unsafe { libc::geteuid() }
+            || meta.mode() & 0o077 != 0
+            || meta.nlink() != 1
+            || meta.len() > 128
+        {
+            return Err(LoginError::Internal);
+        }
+        let mut code = String::new();
+        file.take(129)
+            .read_to_string(&mut code)
+            .map_err(|_| LoginError::Internal)?;
+        self.setup(code.trim_end_matches('\n'), username, password)
     }
 
     pub(super) fn needs_setup(&self) -> rusqlite::Result<bool> {

@@ -88,6 +88,25 @@ pub(super) fn login_page(needs_setup: bool) -> Response {
     asset(content, "text/html; charset=utf-8")
 }
 
+pub(super) fn login_page_pending(needs_setup: bool, local_pending: bool) -> Response {
+    if !local_pending {
+        return login_page(needs_setup);
+    }
+    asset(
+        DASHBOARD_LOGIN_HTML.replacen("<body", "<body data-first-run data-local-pending", 1),
+        "text/html; charset=utf-8",
+    )
+}
+
+pub(super) fn local_setup_page(grant: &str) -> Response {
+    let content = DASHBOARD_LOGIN_HTML.replacen(
+        "<body",
+        &format!("<body data-first-run data-local-grant=\"{grant}\""),
+        1,
+    );
+    asset(content, "text/html; charset=utf-8")
+}
+
 pub(super) async fn login_script() -> Response {
     asset(DASHBOARD_LOGIN_JS, "application/javascript; charset=utf-8")
 }

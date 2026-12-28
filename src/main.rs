@@ -49,6 +49,9 @@ mod copilot;
 mod copilot_auth;
 mod dashboard;
 mod dashboard_accounts;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/local_registration.rs"]
+mod local_registration;
 mod dashboard_auth;
 mod dashboard_onboard;
 mod embedding_audio;
