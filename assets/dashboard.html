@@ -112,7 +112,7 @@
         <div><p class="eyebrow">Saved separately</p><h2 id="first-endpoint-heading" tabindex="-1">Model endpoints</h2></div>
         <button id="first-endpoint-refresh" type="button">Refresh endpoints</button>
       </div>
-      <p class="section-note">Check a model server, choose what to route, and save it. Saving changes the configuration, not the running Router.</p>
+      <p class="section-note">Connect a server, choose a model and save it. Restart Router to apply changes.</p>
       <p id="first-endpoint-activation" class="section-note endpoint-activation" role="status" data-state="checking">Checking the saved configuration…</p>
       <div class="endpoint-saved"><h3>Saved endpoints</h3><div id="first-endpoint-list"></div></div>
       <div id="first-endpoint-client" class="section-note" hidden>
@@ -125,7 +125,8 @@
         <p id="first-endpoint-auto-status" class="section-note" role="status"></p>
         <fieldset id="first-endpoint-auto-fields" disabled>
           <div class="endpoint-grid">
-            <label><input id="first-endpoint-auto-enabled" type="checkbox"> Offer <code>auto</code> to the setup client</label>
+            <div><label><input id="first-endpoint-auto-enabled" type="checkbox"> Offer <code>auto</code> to the setup client</label>
+              <small>Use <code>auto</code> as the model ID to route requests to an available local endpoint.</small></div>
             <div><label for="first-endpoint-auto-context">Auto context limit (tokens)</label>
               <input id="first-endpoint-auto-context" type="number" min="256" max="2000000" required>
               <small>Only local endpoints that fit this context can participate.</small></div>
@@ -173,7 +174,7 @@
               </select>
             </div>
             <div><label for="first-endpoint-url">Server URL</label>
-              <input id="first-endpoint-url" name="base_url" type="url" required placeholder="Paste your model server URL" aria-describedby="first-endpoint-url-help">
+              <input id="first-endpoint-url" name="base_url" type="url" required placeholder="Paste your model server URL" autocapitalize="off" spellcheck="false" aria-describedby="first-endpoint-url-help">
               <small id="first-endpoint-url-help">Use HTTP with a numeric loopback or Tailnet IPv4 address and an explicit port. Router adds <code>/v1</code> if omitted.</small>
             </div>
             <div id="first-endpoint-openai-key-wrap" hidden>

@@ -1586,7 +1586,8 @@
     clear(host);
     const enabled = sessionMode && data.routing_reload_enabled === true;
     document.querySelector(".masthead .subtitle").textContent = enabled
-      ? "Operator dashboard · Routing reload enabled" : "Read-only operator dashboard";
+      ? "Operator dashboard · Routing reload enabled"
+      : sessionMode ? "Local operator console" : "Read-only operator dashboard";
     if (!enabled) return;
     const panel = element("article", undefined, "routing-policy");
     const review = element("button", "Review staged changes");
@@ -2043,6 +2044,7 @@
       apiKey.disabled = !openai();
       if (!openai()) apiKey.value = "";
       url.readOnly = openai();
+      url.placeholder = openai() ? "" : "http://127.0.0.1:8000/v1";
       url.value = openai() ? "https://api.openai.com/v1" : localUrl;
       lanes.value = laneDraft[provider.value];
       clearDiscovery();
@@ -2088,7 +2090,9 @@
       client.hidden = !result.can_save || result.pending_restart !== false || !result.endpoints.length
         || typeof result.client_base_url !== "string";
       clientUrl.textContent = client.hidden ? "" : result.client_base_url;
-      autoForm.hidden = !result.can_save || !result.auto;
+      // First-time users choose auto in the add-endpoint form. A separate
+      // disabled routing form before the URL was hiding that first step.
+      autoForm.hidden = !result.can_save || !(result.auto?.suggested_context || result.auto?.context_limit);
       if (result.auto) {
         autoEnabled.checked = result.auto.context_limit !== null;
         autoContext.value = result.auto.context_limit ?? result.auto.suggested_context ?? "";
@@ -2099,7 +2103,7 @@
             ? `At last check: ${live.available} available, ${live.busy} busy, ${live.unavailable} unavailable. Streaming ${live.streaming ? "enabled" : "off"}.`
             : result.auto.suggested_context ? "Enable auto to route between eligible local endpoints." : "Add a local endpoint to enable auto.";
       }
-      velaPanel.hidden = !result.can_save || !result.auto;
+      velaPanel.hidden = autoForm.hidden;
       if (result.auto) {
         const vela = result.auto.vela;
         velaEnabled.checked = Boolean(vela);
@@ -2119,6 +2123,7 @@
             : result.auto.context_limit ? "Vela preference is off." : "Enable auto before saving a Vela preference.";
       }
       activation.dataset.state = !result.can_save ? "readonly" : result.pending_restart === true ? "pending" : result.pending_restart === false ? "saved" : "unknown";
+      activation.hidden = result.can_save && result.pending_restart === false && !result.endpoints.length;
       activation.textContent = !result.can_save
         ? "This config is no longer managed by endpoint setup. Review config.yaml; this form will not overwrite it."
         : result.pending_restart === true ? `Restart required. ${restart}`
@@ -2165,6 +2170,7 @@
       } catch {
         snapshot = null;
         client.hidden = true;
+        activation.hidden = false;
         activation.textContent = "Saved configuration unavailable.";
         activation.dataset.state = "unknown";
         message.textContent = "Could not check saved endpoints. Select Refresh endpoints to try again.";
@@ -2271,6 +2277,7 @@
       } catch {
         snapshot = null;
         client.hidden = true;
+        activation.hidden = false;
         activation.textContent = "Saved configuration unavailable.";
         activation.dataset.state = "unknown";
         message.textContent = refusal || (confirmed

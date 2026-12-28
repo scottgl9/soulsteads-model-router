@@ -1152,6 +1152,10 @@ async fn remove_endpoint(
             StatusCode::CONFLICT,
             "That endpoint is no longer in the managed setup config.",
         ),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => problem(
+            StatusCode::CONFLICT,
+            "This endpoint is needed for routing. Add a compatible replacement or disable auto and save its settings before removing it. Check any Vela preferences too.",
+        ),
         Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
             problem(StatusCode::UNAUTHORIZED, "Sign in to set up an endpoint.")
         }

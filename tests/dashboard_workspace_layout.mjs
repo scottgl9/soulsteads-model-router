@@ -81,6 +81,9 @@ try {
       assert.equal(await page.locator("#first-endpoint-list").count(),1);
       assert.ok(await panel.getByRole("heading",{name:"Saved endpoints",exact:true}).isVisible());
       assert.ok(await panel.getByText("No saved endpoints yet.",{exact:true}).isVisible());
+      assert.equal(await panel.locator("#first-endpoint-auto-form").isVisible(),false);
+      assert.equal(await panel.locator("#first-endpoint-vela").isVisible(),false);
+      assert.doesNotMatch(await page.locator(".masthead .subtitle").innerText(),/read-only/i);
       const steps = panel.getByRole("list",{name:"Endpoint configuration steps"});
       for (const label of ["Connect server","Choose model","Verify & save"]) {
         assert.ok(await steps.getByText(label,{exact:true}).isVisible());
@@ -113,8 +116,15 @@ try {
     await panel.getByRole("button",{name:"Check live models",exact:true}).click();
     await panel.getByText(/1 chat model candidate found.*not.*verif/i).waitFor();
     await panel.getByRole("combobox",{name:/Listed model candidate|Live model/}).selectOption(fixture.endpoint.model);
-    await panel.getByLabel("Context limit (tokens)").fill(String(fixture.endpoint.context_limit));
+    await panel.getByLabel("Context limit (tokens)", { exact: true }).fill(String(fixture.endpoint.context_limit));
     await panel.getByLabel("Model alias").fill(fixture.endpoint.alias);
+    if(focused){
+      const auto = panel.getByLabel("Also enable automatic model selection");
+      assert.ok(await auto.isChecked());
+      const box = await auto.boundingBox();
+      assert.ok(box.width<=28 && box.height<=28, "use a native-size checkbox with a larger label target");
+      assert.ok((await auto.locator("..").boundingBox()).height>=44);
+    }
     if(focused)assert.equal(await panel.getByRole("list",{name:"Endpoint configuration steps"}).locator('[aria-current="step"]').count(),1);
     await panel.getByRole("button",{name:"Save endpoint",exact:true}).click();
     await panel.getByText(/layout-chat saved/i).waitFor();
@@ -196,6 +206,14 @@ try {
     await page.setViewportSize(sizes[0]);
     const remove=panel.getByRole("button",{name:"Remove "+fixture.endpoint.alias,exact:true});
     await remove.waitFor();
+    page.once("dialog",dialog=>dialog.accept());
+    await remove.click();
+    // The setup client advertises auto. Removing the only eligible route
+    // must explain the dependency and leave the saved config untouched.
+    await panel.getByText(/add a compatible replacement or disable auto/i).waitFor();
+    await panel.getByLabel("Offer auto to the setup client").uncheck();
+    await panel.getByRole("button",{name:"Save auto settings",exact:true}).click();
+    await panel.getByText(/restart required/i).waitFor();
     page.once("dialog",dialog=>dialog.accept());
     await remove.click();
     await panel.getByText(/layout-chat removed/i).waitFor();

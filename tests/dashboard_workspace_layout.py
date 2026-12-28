@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from dashboard_http import MODEL, fixture_backend
-from first_endpoint_setup import ORIGIN, catalog, request, start
+from first_endpoint_setup import INFERENCE_PORT, ORIGIN, catalog, request, start
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -27,7 +27,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rui-", dir="/tmp") as directory, fixture_backend(complete_chat=True, client_tokens=16) as backend:
         root = Path(directory)
         state = root / "router"
-        subprocess.run([binary, "setup", "init", str(state)], check=True, capture_output=True, timeout=10)
+        subprocess.run([binary, "setup", "init", str(state), "--port", str(INFERENCE_PORT)],
+                       check=True, capture_output=True, timeout=10)
         account = {"username": "layout-fixture", "password": "layout synthetic password only"}
         endpoint = {"alias": "layout-chat", "base_url": f"http://127.0.0.1:{backend}/v1", "model": MODEL, "context_limit": 8192}
         browser_env = os.environ | {"HOME": str(root), "SOULSTEADS_LAYOUT_MODE": "baseline" if args.baseline else "focused"}
@@ -41,9 +42,9 @@ def main():
             browser("save", account | {"code": code, "endpoint": endpoint})
             assert catalog(client_key) == [], "a saved endpoint is not yet an active route"
         with start(binary, state):
-            assert catalog(client_key) == ["layout-chat"]
+            assert sorted(catalog(client_key)) == ["auto", "layout-chat"]
             for _ in range(50):
-                status, _, _ = request(4011, "/v1/chat/completions", "POST",
+                status, _, _ = request(INFERENCE_PORT, "/v1/chat/completions", "POST",
                     {"model": "layout-chat", "max_tokens": 16, "messages": [{"role":"user","content":"Hi fixture"}]},
                     {"Authorization": f"Bearer {client_key}"})
                 if status == 200:
@@ -53,7 +54,7 @@ def main():
             else:
                 raise AssertionError("controlled local model never replied")
             browser("active", account | {"endpoint": endpoint})
-            assert catalog(client_key) == ["layout-chat"], "removal remains staged until restart"
+            assert sorted(catalog(client_key)) == ["auto", "layout-chat"], "removal remains staged until restart"
         with start(binary, state):
             assert catalog(client_key) == [], "staged endpoint removal takes effect at explicit restart"
     print("Router actual UI lifecycle: enrolled, discovered, saved, restarted, controlled reply, staged removal, restarted empty.")

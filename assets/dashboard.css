@@ -342,7 +342,22 @@ body:has(#operator-form) [hidden] {
 #first-endpoint legend, #first-endpoint label { font-weight: 700; }
 #first-endpoint label, #first-endpoint small, .endpoint-row span { display: block; }
 #first-endpoint small { color: var(--muted); margin-block-start: .2rem; }
-#first-endpoint :is(input, select) { width: 100%; min-width: 0; margin-top: .2rem; }
+#first-endpoint :is(input:not([type=checkbox]), select, textarea) { width: 100%; min-width: 0; margin-top: .2rem; }
+#first-endpoint label:has(input[type=checkbox]) {
+  display: flex; align-items: center; min-height: 44px; gap: .5rem;
+  font-size: .9rem; font-weight: 600; line-height: 1.35; cursor: pointer;
+}
+#first-endpoint input[type=checkbox] {
+  flex: none; width: 1.25rem; height: 1.25rem; min-height: 0; margin: 0; padding: 0; accent-color: var(--indigo);
+}
+#first-endpoint :is(#first-endpoint-auto-form, #first-endpoint-vela) {
+  padding: .8rem; background: #f8faf9; border: 1px solid var(--line); border-radius: .65rem;
+}
+#first-endpoint :is(#first-endpoint-auto-fields, #first-endpoint-vela-fields) { border: 0; padding: 0; }
+#first-endpoint :is(#first-endpoint-auto-form, #first-endpoint-vela) button { margin-top: .65rem; }
+#first-endpoint-vela summary { cursor: pointer; font-weight: 650; line-height: 1.4; padding-block: .35rem; }
+#first-endpoint-vela-preview { margin-top: .8rem; }
+#first-endpoint-vela-preview textarea { font: inherit; padding: .6rem; border: 1px solid #9daccb; border-radius: .55rem; resize: vertical; }
 #first-endpoint-activation { padding: .65rem .75rem; background: var(--canvas); border-radius: .5rem; }
 #first-endpoint-status { min-height: 1.5rem; margin-block-end: 0; }
 .endpoint-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .8rem; }
@@ -554,7 +569,7 @@ body:has(#operator-form) [hidden] {
 
 /* On compact screens keep the first endpoint inputs in reach without
    burying them beneath a full-width secondary refresh action. */
-@media (max-width: 540px) {
+@media (max-width: 780px) {
   .router-dashboard[data-router-active="endpoints"] .notice { margin-block: .2rem; }
   .endpoint-page { margin-top: .35rem; }
   .endpoint-page .section-heading { display: flex; flex-direction: row; align-items: flex-start; gap: .4rem; }
