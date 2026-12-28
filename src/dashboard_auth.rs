@@ -74,16 +74,16 @@ impl Console {
             .unwrap_or(0)
     }
     fn cookie_name(&self, headers: &HeaderMap) -> (String, bool) {
-        if self.direct_cookie {
-            if let Some(name) = crate::loopback_cookie::for_request(
+        if self.direct_cookie
+            && let Some(name) = crate::loopback_cookie::for_request(
                 "router",
                 &self.origin,
                 headers
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_bytes())),
-            ) {
-                return (name, false);
-            }
+            )
+        {
+            return (name, false);
         }
         (COOKIE.to_owned(), true)
     }
@@ -143,18 +143,18 @@ fn cookie_digest(headers: &HeaderMap, cookie_name: &str) -> Option<[u8; 32]> {
         .filter_map(|h| h.to_str().ok())
         .flat_map(|h| h.split(';'))
     {
-        if let Some((name, token)) = part.trim().split_once('=') {
-            if name == cookie_name {
-                if value.is_some()
-                    || token.len() != 43
-                    || !token
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-                {
-                    return None;
-                }
-                value = Some(session_key(cookie_name, token));
+        if let Some((name, token)) = part.trim().split_once('=')
+            && name == cookie_name
+        {
+            if value.is_some()
+                || token.len() != 43
+                || !token
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+            {
+                return None;
             }
+            value = Some(session_key(cookie_name, token));
         }
     }
     value
