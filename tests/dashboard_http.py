@@ -66,7 +66,11 @@ def fixture_backend(*, complete_chat=False, on_chat=None, health_status=200,
             data = json.loads(self.rfile.read(length))
             setup_check = complete_chat and data == {"model": MODEL, "stream": False, "max_tokens": 256,
                                                       "messages": [{"role": "user", "content": "Reply with OK"}]}
-            if data.get("model") != MODEL or (data.get("max_tokens") != client_tokens and not setup_check):
+            # Route readiness still sends its own one-token probe.
+            quickstart_check = complete_chat and data.get("max_tokens") == 128 and data.get("messages") == [
+                {"role": "user", "content": "Reply with one short greeting."}]
+            if data.get("model") != MODEL or (data.get("max_tokens") != client_tokens
+                                               and not setup_check and not quickstart_check):
                 self.reply({}, 400)
                 return
             if on_chat is not None:

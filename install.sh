@@ -25,7 +25,7 @@ from threading import Condition, Thread
 import time
 import urllib.request
 
-parser = argparse.ArgumentParser(prog="install.sh", description="Start a new loopback-only Model Router and verify one one-token completion.")
+parser = argparse.ArgumentParser(prog="install.sh", description="Start a new loopback-only Model Router and verify one short text completion.")
 parser.add_argument("--upstream", required=True, help="existing http://127.0.0.1:PORT/v1 model server")
 parser.add_argument("--model", required=True, help="exact upstream model ID")
 parser.add_argument("--context", required=True, type=int, help="tested context limit of that model")
@@ -130,7 +130,7 @@ binary = str(Path(binary).resolve())
 subprocess.run([binary, "--check-config", str(policy)], cwd=state, check=True, timeout=15)
 base = f"http://127.0.0.1:{args.port}/v1"
 body = json.dumps({"model": "local-chat", "messages": [
-    {"role": "user", "content": "Reply with one short greeting."}], "max_tokens": 1,
+    {"role": "user", "content": "Reply with one short greeting."}], "max_tokens": 128,
 }).encode()
 rejections = deque(maxlen=32)
 log_changed = Condition()

@@ -25,7 +25,8 @@ Replace the model ID and context limit with those of your server. An installed `
 
 The script rejects an occupied port before creating state. It then validates
 the policy, starts on `127.0.0.1:4011`, and confirms the connection belongs to
-the launched Router before sending the key for a text completion. No model
+the launched Router before sending the key for a short greeting. The request
+allows up to 128 tokens so a model can reason before producing visible text. No model
 is downloaded, no login is changed, and no service is installed. The key
 grants only the `local-chat` alias, not operator access; the script shows its
 file location but not its value. Stop with Ctrl-C, or pass `--check` to stop
