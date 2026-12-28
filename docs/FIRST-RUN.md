@@ -63,7 +63,9 @@ Use `--stream` to require a verified stream on every server, or `--tools`
 to enable tool requests on servers that pass a function call check. With
 `--tools`, at least one eligible server must pass. The model ID for
 clients is `auto`. Run the printed startup command, then check **Routes**
-or **Automatic model selection** in the console.
+or **Automatic model selection** under **Model endpoints** in the console.
+The capacity counts update with Dashboard status and use the latest route
+checks. The Dashboard's **Refresh** button reads status without probing servers.
 
 The default auto context limit is the lower of 32,768 tokens and the
 smallest configured local context. Set `--context` to use a different

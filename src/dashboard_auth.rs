@@ -402,6 +402,9 @@ async fn router_status(State(console): State<Shared>, headers: HeaderMap) -> Res
     let runtime = console.app.current();
     let mut payload = status::http_status_payload(&runtime);
     if signed_in {
+        if console.first_endpoint {
+            payload["active_auto"] = json!(active_setup_auto(&runtime));
+        }
         if console.routing_review.is_some() {
             payload["routing_reload_enabled"] = json!(true);
         }

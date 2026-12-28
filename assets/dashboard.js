@@ -165,6 +165,7 @@
   let generation = 0;
   let activeController = null;
   let payload = null;
+  let renderSetupAutoHealth = null;
   let selectedRoute = null;
   let refreshDraft = null;
   const routingPreviews = new Map();
@@ -234,6 +235,7 @@
 
   function clearData(message) {
     payload = null;
+    renderSetupAutoHealth?.();
     clear(byId("reload-host"));
     document.querySelector(".masthead .subtitle").textContent = "Read-only operator dashboard";
     routingPreviews.clear();
@@ -1932,6 +1934,7 @@
       if (ownGeneration !== generation || (!sessionMode && !bearerKey)) return;
       payload = data;
       render(payload);
+      renderSetupAutoHealth?.();
       setActions(true);
       refreshButton.textContent = "Refresh";
       setConnection("Connected", "serving");
@@ -1942,6 +1945,7 @@
       if (error.name === "AbortError" || ownGeneration !== generation || (!sessionMode && !bearerKey)) return;
       if (sessionMode) {
         // A temporary status failure doesn't invalidate the account session.
+        renderSetupAutoHealth?.(true);
         setActions(true);
         refreshButton.textContent = "Retry";
         setConnection("Status unavailable", "muted");
@@ -1965,7 +1969,7 @@
     const client = byId("first-endpoint-client"), clientUrl = byId("first-endpoint-client-url");
     const autoForm = byId("first-endpoint-auto-form"), autoFields = byId("first-endpoint-auto-fields");
     const autoEnabled = byId("first-endpoint-auto-enabled"), autoContext = byId("first-endpoint-auto-context");
-    const autoStatus = byId("first-endpoint-auto-status");
+    const autoStatus = byId("first-endpoint-auto-status"), autoHealth = byId("first-endpoint-auto-health");
     const velaPanel = byId("first-endpoint-vela"), velaFields = byId("first-endpoint-vela-fields");
     const velaForm = byId("first-endpoint-vela-form"), velaPort = byId("first-endpoint-vela-port");
     const velaEnabled = byId("first-endpoint-vela-enabled"), velaSave = byId("first-endpoint-vela-save");
@@ -1990,6 +1994,7 @@
     const options = { credentials: "same-origin", cache: "no-store", redirect: "error" };
     const restart = "Restart Router to apply the saved configuration.";
     let phase = null, snapshot = null, needsReview = false, localUrl = "", suggestion = "", initialRead = true;
+    let autoHealthStale = false;
     const steps = [...panel.querySelectorAll("[data-endpoint-step]")];
     const laneDraft = { local: "1", openai: "4" };
     const openai = () => provider.value === "openai";
@@ -2080,6 +2085,15 @@
         // Optional capability tests have a longer deadline than a save check.
         signal: AbortSignal.timeout(body.probe ? 135000 : 20000) });
     }
+    function renderAutoHealth() {
+      const live = payload?.active_auto;
+      autoHealth.hidden = snapshot?.pending_restart !== false || !snapshot.auto?.context_limit;
+      const text = live
+        ? `${autoHealthStale ? "Last known capacity" : "Latest capacity"}: ${live.available} available, ${live.busy} busy, ${live.unavailable} unavailable. Streaming ${live.streaming ? "enabled" : "off"}.`
+        : "Current auto capacity is unavailable.";
+      if (autoHealth.textContent !== text) autoHealth.textContent = text;
+    }
+
     async function readConfig() {
       const response = await fetch(path, { ...options, signal: AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error("Endpoint list unavailable");
@@ -2096,13 +2110,12 @@
       if (result.auto) {
         autoEnabled.checked = result.auto.context_limit !== null;
         autoContext.value = result.auto.context_limit ?? result.auto.suggested_context ?? "";
-        const live = result.active_auto;
         autoStatus.textContent = result.pending_restart
           ? "Restart Router to apply saved changes. Check Routes for current readiness."
-          : live
-            ? `At last check: ${live.available} available, ${live.busy} busy, ${live.unavailable} unavailable. Streaming ${live.streaming ? "enabled" : "off"}.`
+          : result.auto.context_limit ? ""
             : result.auto.suggested_context ? "Enable auto to route between eligible local endpoints." : "Add a local endpoint to enable auto.";
       }
+      renderAutoHealth();
       velaPanel.hidden = autoForm.hidden;
       if (result.auto) {
         const vela = result.auto.vela;
@@ -2169,6 +2182,7 @@
         }
       } catch {
         snapshot = null;
+        renderAutoHealth();
         client.hidden = true;
         activation.hidden = false;
         activation.textContent = "Saved configuration unavailable.";
@@ -2276,6 +2290,7 @@
         }
       } catch {
         snapshot = null;
+        renderAutoHealth();
         client.hidden = true;
         activation.hidden = false;
         activation.textContent = "Saved configuration unavailable.";
@@ -2397,6 +2412,10 @@
     syncNavigation();
     syncProvider();
     void reloadEndpoints();
+    return (stale = false) => {
+      autoHealthStale = stale;
+      renderAutoHealth();
+    };
   }
 
   form.addEventListener("submit", (event) => {
@@ -2458,8 +2477,8 @@
     byId("access-heading").textContent = "Operator session";
     byId("access-heading").nextElementSibling.textContent = "Signed in to the local operator console.";
     signoutButton.disabled = false;
+    if (document.body.hasAttribute("data-first-endpoint")) renderSetupAutoHealth = setupFirstEndpoint();
     void loadStatus(); window.setInterval(() => { if (!document.hidden) void loadStatus(true); }, 5000);
-    if (document.body.hasAttribute("data-first-endpoint")) setupFirstEndpoint();
     window.addEventListener("pageshow", (event) => {
       if (event.persisted) window.location.reload();
     });
