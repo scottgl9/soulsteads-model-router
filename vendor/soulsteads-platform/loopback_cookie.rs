@@ -9,6 +9,28 @@
 //! selection for reading, issuing and clearing. The alternative name must
 //! never be read on another transport.
 
+/// Select the direct-listener envelope from the complete request headers.
+/// Callers still enforce their exact authority and request-origin policy.
+/// Forwarding metadata or multiple user agents leave the Secure policy intact.
+pub fn for_request<'a>(
+    product: &str,
+    configured_origin: &str,
+    headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> Option<String> {
+    let mut agent = None;
+    for (name, value) in headers {
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
+            "user-agent" if agent.is_none() => agent = Some(std::str::from_utf8(value).ok()?),
+            "user-agent" | "forwarded" | "via" | "x-real-ip" | "x-original-url"
+            | "x-rewrite-url" | "x-original-host" => return None,
+            key if key.starts_with("x-forwarded-") => return None,
+            _ => {}
+        }
+    }
+    webkit_name(product, configured_origin, agent?)
+}
+
 /// Return a distinct product and port scoped name on known WebKit builds.
 /// None preserves the existing Secure cookie policy.
 pub fn webkit_name(product: &str, configured_origin: &str, user_agent: &str) -> Option<String> {
@@ -39,6 +61,33 @@ mod tests {
 
     const WEBKIT: &str = "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15";
     const LOCAL: &str = "http://127.0.0.1:8787";
+
+    #[test]
+    fn ambiguous_and_forwarded_requests_keep_the_secure_policy() {
+        let webkit = ("User-Agent", WEBKIT.as_bytes());
+        assert_eq!(
+            for_request("messaging", LOCAL, [webkit]),
+            webkit_name("messaging", LOCAL, WEBKIT)
+        );
+        assert!(for_request("messaging", LOCAL, []).is_none());
+        for other in [
+            "user-agent",
+            "Forwarded",
+            "x-forwarded-port",
+            "Via",
+            "x-real-ip",
+            "X-Original-URL",
+            "x-rewrite-url",
+            "x-original-host",
+        ] {
+            for headers in [
+                [webkit, (other, b"".as_slice())],
+                [(other, b"".as_slice()), webkit],
+            ] {
+                assert!(for_request("messaging", LOCAL, headers).is_none());
+            }
+        }
+    }
 
     #[test]
     fn webkit_cookie_compatibility_is_bound_to_product_and_loopback_port() {

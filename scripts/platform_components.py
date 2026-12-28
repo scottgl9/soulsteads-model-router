@@ -12,10 +12,15 @@ import runpy
 import stat
 
 BUNDLE = Path(__file__).resolve().parents[1] / "vendor/soulsteads-platform"
-SOURCE_COMMIT = "98708c60964ce02db4662f854e0ec4debf5d0b9a"
-MANIFEST_SHA256 = "8064c6e71609f6c6fc9dc81db51b7193a738ac43960bda9236815c38b89efa04"
+SOURCE_COMMIT = "d7ead067a01c989709186cd30e2e95821c90d36f"
+MANIFEST_SHA256 = "9b75552358e79c23e6ddb3a769cb4a13e86d3ed051896e992c63d83e11fff17f"
 REPOSITORY = "https://github.com/soulsteads/soulsteads-platform"
 SOURCES = {
+    "rust-user-service": "crates/platform-service/src/user_service.rs",
+    "rust-systemd-literal": "crates/platform-service/src/systemd_literal.rs",
+    "rust-service-systemd": "crates/platform-service/src/service_systemd.rs",
+    "rust-service-launchd": "crates/platform-service/src/service_launchd.rs",
+    "rust-service-control": "crates/platform-service/src/control.rs",
     "rust-loopback-cookie": "crates/platform-web-security/src/loopback_cookie.rs",
     "rust-product-app": "crates/platform-core/src/product_app.rs",
     "rust-local-registration": "crates/platform-auth/src/local_registration.rs",

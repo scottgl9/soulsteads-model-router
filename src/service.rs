@@ -77,9 +77,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         || matches!(args, [action, flag] if action == "install" && (flag == "--help" || flag == "-h"))
     {
         println!(
-            "{USAGE}\n\nInstall a service definition without starting it. The default is a user service.\n  --dashboard             Include the local operator console on port 4012.\n  --dashboard-port PORT   Include the console on a different port.\n                          Managed setups allow endpoint editing after sign-in.\n  --require-setup-code    Require the host setup code for first enrollment.\n  --dry-run               Preview the unit without creating files."
+            "{USAGE}\n\nInstall a service definition without starting it. The default is a user service.\n  --dashboard             Include the local operator console on port 4012.\n  --dashboard-port PORT   Include the console on a different port.\n                          Managed setups allow endpoint editing after sign-in.\n  --require-setup-code    Require the host setup code for first enrollment.\n  --dry-run               Preview the unit without creating files.\nUser controls: service start|stop|restart|status [--json]|enable|disable|uninstall --yes."
         );
         return Ok(());
+    }
+    if args.first().is_some_and(|action| action != "install") {
+        return control_user(args);
     }
     let install = parse(args)?;
     let executable = current_executable()?;
@@ -185,6 +188,97 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         );
         println!("To start at future logins, run systemctl --user enable {UNIT_NAME}");
     }
+    Ok(())
+}
+
+/// Read only the fixed installed dashboard port; do not infer a remote URL.
+pub(crate) fn installed_dashboard_port() -> Result<Option<u16>, Box<dyn std::error::Error>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    if let Some(value) = env::var_os("SOULSTEADS_ROUTER_DASHBOARD_PORT") {
+        let port = value
+            .to_str()
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|p| *p > 0)
+            .ok_or("Invalid dashboard port; use app --port PORT.")?;
+        return Ok(Some(port));
+    }
+    let home = env::var_os("HOME").ok_or("HOME is required")?;
+    let path = if cfg!(target_os = "macos") {
+        absolute_clean(Path::new(&home))?
+            .join("Library/LaunchAgents")
+            .join(LAUNCHD_UNIT_NAME)
+    } else {
+        user_config_home()?.join("systemd/user").join(UNIT_NAME)
+    };
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o022 != 0
+        || metadata.nlink() != 1
+        || metadata.len() > 65536
+    {
+        return Err("Unsafe Router service definition; use app --port PORT.".into());
+    }
+    let mut text = String::new();
+    file.take(65537).read_to_string(&mut text)?;
+    let mut ports = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let value = line
+            .strip_prefix("Environment=\"SOULSTEADS_ROUTER_DASHBOARD_PORT=")
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| line.strip_prefix("Environment=SOULSTEADS_ROUTER_DASHBOARD_PORT="))
+            .or_else(|| {
+                line.strip_prefix("<key>SOULSTEADS_ROUTER_DASHBOARD_PORT</key><string>")
+                    .and_then(|s| s.strip_suffix("</string>"))
+            });
+        if let Some(value) = value {
+            ports.push(value.parse::<u16>().ok().filter(|p| *p > 0));
+        }
+    }
+    match ports.as_slice() {
+        [] => Ok(None),
+        [Some(port)] => Ok(Some(*port)),
+        _ => Err("Ambiguous Router dashboard port; use app --port PORT.".into()),
+    }
+}
+
+fn control_user(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (action, json) = match args {
+        [action] if matches!(action.as_str(), "start" | "stop" | "restart" | "status" | "enable" | "disable") => (action.as_str(), false),
+        [action, flag] if action == "status" && flag == "--json" => ("status", true),
+        [action, flag] if action == "uninstall" && flag == "--yes" => ("uninstall", false),
+        [action] if action == "uninstall" => return Err("Use service uninstall --yes to remove the user service definition.".into()),
+        _ => return Err("Usage: soulsteads-router service start|stop|restart|status [--json]|enable|disable|uninstall --yes".into()),
+    };
+    if unsafe { libc::geteuid() } == 0 {
+        return Err("refusing to control a user service as root".into());
+    }
+    let home = env::var_os("HOME").ok_or("HOME is required")?;
+    let home = absolute_clean(Path::new(&home))?;
+    let definition = if cfg!(target_os = "macos") {
+        home.join("Library/LaunchAgents").join(LAUNCHD_UNIT_NAME)
+    } else {
+        user_config_home()?.join("systemd/user").join(UNIT_NAME)
+    };
+    let output = crate::user_service::control(
+        UNIT_NAME,
+        Some("org.soulsteads.router"),
+        &definition,
+        &current_executable()?,
+        action,
+        json,
+    )?;
+    println!("{output}");
     Ok(())
 }
 

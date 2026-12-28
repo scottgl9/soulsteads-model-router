@@ -14,7 +14,7 @@ def post_form(path, body, headers):
  with contextlib.closing(http.client.HTTPConnection('127.0.0.1',fixture.DASHBOARD_PORT,timeout=5)) as c:
   c.request('POST',path,body,headers);r=c.getresponse();return r.status,dict(r.getheaders()),r.read()
 with tempfile.TemporaryDirectory(prefix='router-reg-',dir='/tmp') as d:
- root=Path(d)/'r'; configure(root)
+ root=Path(d).resolve()/'r'; configure(root)
  with fixture.start(binary,root):
   assert (root/'dashboard/open-setup.html').exists()
  with fixture.start(binary,root):
@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix='router-reg-',dir='/tmp') as d:
  with fixture.start(binary,root):
   assert fixture.manage('/dashboard/login',{'username':'localowner','password':'long fixture passphrase'})[0]==204
   assert fixture.request(fixture.DASHBOARD_PORT,'/setup/open')[0]==403
- root=Path(d)/'manual';configure(root);os.environ['SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE']='1'
+ root=Path(d).resolve()/'manual';configure(root);os.environ['SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE']='1'
  try:
   with fixture.start(binary,root):
    assert not (root/'dashboard/open-setup.html').exists()

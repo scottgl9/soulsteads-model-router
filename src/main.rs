@@ -49,6 +49,14 @@ mod copilot;
 mod copilot_auth;
 mod dashboard;
 mod dashboard_accounts;
+mod router_app;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/user_service.rs"]
+mod user_service;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/product_app.rs"]
+mod product_app;
 #[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/loopback_cookie.rs"]
 mod loopback_cookie;
@@ -775,6 +783,7 @@ const CLI_HELP: &str = "Route OpenAI-compatible requests across your own inferen
   soulsteads-router setup auto [DIR | BASE_URL ...] [OPTIONS]
   soulsteads-router setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT
   soulsteads-router <keys|routing|service|hindsight|codex|copilot> ...
+  soulsteads-router app [--port PORT] [--open-setup FILE]
   soulsteads-router --help
   soulsteads-router --version";
 
@@ -809,6 +818,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
+    if args.first().is_some_and(|arg| arg == "app") {
+        return launch_app(&args[1..]);
+    }
     let args = config_cli_args::normalize(args)?;
     if args.first().is_some_and(|arg| arg == "service") {
         return service::run(&args[1..]);
@@ -834,6 +846,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             result
         })
 }
+fn launch_app(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    const USAGE: &str = "Usage: soulsteads-router app [--port PORT] [--open-setup FILE]";
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let mut port = None;
+    let mut setup: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" if port.is_none() => {
+                i += 1;
+                port = Some(
+                    args.get(i)
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .filter(|p| *p > 0)
+                        .ok_or(USAGE)?,
+                );
+            }
+            "--open-setup" if setup.is_none() => {
+                i += 1;
+                setup = Some(
+                    args.get(i)
+                        .filter(|s| !s.starts_with('-'))
+                        .ok_or(USAGE)?
+                        .into(),
+                );
+            }
+            _ => return Err(USAGE.into()),
+        }
+        i += 1;
+    }
+    router_app::launch(port, setup)?;
+    Ok(())
+}
+
 // Install signal handlers once and share the same completed future across
 // inference, browser console and optional local issuer. A late-polled
 // listener sees the already-completed shutdown instead of missing a signal.

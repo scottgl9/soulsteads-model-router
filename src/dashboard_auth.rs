@@ -74,28 +74,16 @@ impl Console {
             .unwrap_or(0)
     }
     fn cookie_name(&self, headers: &HeaderMap) -> (String, bool) {
-        let forwarded = headers.keys().any(|name| {
-            let name = name.as_str();
-            name.starts_with("x-forwarded-")
-                || matches!(
-                    name,
-                    "forwarded"
-                        | "via"
-                        | "x-real-ip"
-                        | "x-original-url"
-                        | "x-rewrite-url"
-                        | "x-original-host"
-                )
-        });
-        let mut agents = headers.get_all(header::USER_AGENT).iter();
-        let agent = agents.next().and_then(|v| v.to_str().ok());
-        let unique = agents.next().is_none();
-        let local = self.direct_cookie && !forwarded && unique;
-        if let Some(name) = agent
-            .filter(|_| local)
-            .and_then(|ua| crate::loopback_cookie::webkit_name("router", &self.origin, ua))
-        {
-            return (name, false);
+        if self.direct_cookie {
+            if let Some(name) = crate::loopback_cookie::for_request(
+                "router",
+                &self.origin,
+                headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_bytes())),
+            ) {
+                return (name, false);
+            }
         }
         (COOKIE.to_owned(), true)
     }
@@ -133,7 +121,7 @@ impl Console {
             sessions.remove(&oldest);
             storage::forget(self, oldest);
         }
-        sessions.insert(digest(&token), now + SESSION_TTL);
+        sessions.insert(session_key(&name, &token), now + SESSION_TTL);
         HeaderValue::from_str(&format!(
             "{name}={token}{COOKIE_SCOPE}{}; Max-Age={}",
             if secure { "; Secure" } else { "" },
@@ -141,6 +129,10 @@ impl Console {
         ))
         .map_err(|_| ())
     }
+}
+
+fn session_key(name: &str, token: &str) -> [u8; 32] {
+    digest(&format!("{name}:{token}"))
 }
 
 fn cookie_digest(headers: &HeaderMap, cookie_name: &str) -> Option<[u8; 32]> {
@@ -161,7 +153,7 @@ fn cookie_digest(headers: &HeaderMap, cookie_name: &str) -> Option<[u8; 32]> {
                 {
                     return None;
                 }
-                value = Some(digest(token));
+                value = Some(session_key(cookie_name, token));
             }
         }
     }
