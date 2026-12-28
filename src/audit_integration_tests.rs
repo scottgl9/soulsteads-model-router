@@ -198,11 +198,48 @@ async fn audit_passthrough_observes_actual_send_without_interpreting_body() {
     assert_eq!(terminal["backend_outcome"], "unavailable");
 }
 
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+#[test]
+fn audit_capture_survives_first_use_on_another_thread() {
+    fn probe() {
+        tracing::info!("audit capture probe");
+    }
+
+    let capture = Capture::default();
+    let writer = capture.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        std::thread::spawn(probe).join().unwrap();
+        probe();
+    });
+    let events = capture.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["fields"]["message"], "audit capture probe");
+}
+
+#[derive(Clone)]
+struct Capture {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    // Keep the unsubscribed case registered alongside the thread-local writer.
+    // Otherwise a different test can initialize a shared callsite as disabled
+    // before the test with the capture subscriber logs its first event.
+    _unsubscribed: tracing::Dispatch,
+}
+
+impl Default for Capture {
+    fn default() -> Self {
+        Self {
+            bytes: Arc::default(),
+            _unsubscribed: tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+        }
+    }
+}
+
 impl Write for Capture {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        self.bytes.lock().unwrap().extend_from_slice(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -211,7 +248,7 @@ impl Write for Capture {
 }
 impl Capture {
     fn events(&self) -> Vec<Value> {
-        std::str::from_utf8(&self.0.lock().unwrap())
+        std::str::from_utf8(&self.bytes.lock().unwrap())
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
