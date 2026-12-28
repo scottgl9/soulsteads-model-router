@@ -12,7 +12,7 @@ pub(crate) fn launch(port: Option<u16>, setup: Option<PathBuf>) -> Result<(), Bo
             .ok_or("Router policy has no parent")?
             .join("dashboard"),
     };
-    let port = match port {
+    let port = match crate::product_app::preferred_port("router", port)? {
         Some(port) => port,
         None => crate::service::installed_dashboard_port()?.unwrap_or(4012),
     };
