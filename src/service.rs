@@ -367,7 +367,7 @@ fn current_executable() -> Result<PathBuf, String> {
 }
 
 fn user_config_home() -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("XDG_CONFIG_HOME") {
+    if let Some(path) = env::var_os("XDG_CONFIG_HOME").filter(|path| !path.is_empty()) {
         return absolute_clean(Path::new(&path));
     }
     let home = env::var_os("HOME").ok_or("HOME is required when XDG_CONFIG_HOME is unset")?;

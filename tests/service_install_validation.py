@@ -2,6 +2,7 @@
 """Exercise service installation without loading a service or contacting a provider."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -94,6 +95,20 @@ def main() -> None:
         env = dict(os.environ, HOME=str(root / "home"), XDG_CONFIG_HOME=str(xdg))
         env.pop("SOULSTEADS_ROUTER_CONFIG", None)
         expected_config = root / "home" / ".soulsteads" / "router" / "config.yaml"
+
+        empty = dict(env, XDG_CONFIG_HOME="")
+        default_unit = root / "home" / ".config/systemd/user/soulsteads-router.service"
+        preview = invoke(binary, empty, "--user", "--dry-run")
+        if preview.returncode or preview.stdout.splitlines()[:1] != [f"Would install {default_unit}"]:
+            raise SystemExit(f"empty XDG_CONFIG_HOME did not select the default unit: {preview.stderr}")
+        status = subprocess.run(
+            [str(binary), "service", "status", "--json"], env=empty,
+            capture_output=True, text=True, timeout=15, check=True,
+        )
+        if json.loads(status.stdout)["installed"] is not False or any(root.iterdir()):
+            raise SystemExit("unexpected service state or side effects in the empty home")
+        if invoke(binary, dict(env, XDG_CONFIG_HOME="relative"), "--user", "--dry-run").returncode == 0:
+            raise SystemExit("relative XDG_CONFIG_HOME must still be rejected")
 
         user_preview = invoke(binary, env, "--user", "--dry-run")
         if user_preview.returncode:
