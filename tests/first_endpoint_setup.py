@@ -529,23 +529,37 @@ def run_interrupted_setup(binary, parent):
                 pass
 
     destination = parent / "interrupted"
-    port = unused_port()
-    with ThreadingHTTPServer(("127.0.0.1", 0), SlowDiscovery) as slow:
-        worker = Thread(target=slow.serve_forever, daemon=True)
-        worker.start()
+    # A released ephemeral port can be immediately reused by either backend.
+    # Bind both before choosing the Router port so the retry can keep it.
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), SlowDiscovery) as slow,
+        auto_backend("retry-fixture") as backend,
+    ):
+        port = unused_port()
         command = [binary, "setup", "auto", f"http://127.0.0.1:{slow.server_port}",
                    "--directory", str(destination), "--port", str(port)]
+        worker = Thread(target=slow.serve_forever, daemon=True)
+        worker.start()
         try:
-            with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
-                assert started.wait(timeout=5), "discovery did not start"
+            # A collision must fail preflight, before sending a discovery request.
+            busy = subprocess.run([*command[:-1], str(slow.server_port)],
+                                  capture_output=True, text=True, timeout=10)
+            assert busy.returncode != 0 and "Choose --port" in busy.stderr, busy.stderr
+            assert not started.is_set() and not destination.exists()
+            with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                  text=True) as process:
+                if not started.wait(timeout=5):
+                    if process.poll() is None:
+                        process.kill()
+                    _, error = process.communicate(timeout=5)
+                    raise AssertionError(f"discovery did not start (exit {process.returncode}): {error}")
                 process.send_signal(signal.SIGINT)
                 assert process.wait(timeout=5) != 0
         finally:
             release.set()
             slow.shutdown()
             worker.join(timeout=5)
-    assert not destination.exists()
-    with auto_backend("retry-fixture") as backend:
+        assert not destination.exists()
         command[3] = f"http://127.0.0.1:{backend.server_port}"
         repeated = subprocess.run(command, check=True, capture_output=True, text=True, timeout=20)
         assert "Start Router:" in repeated.stdout
@@ -714,8 +728,8 @@ def auto_backend(model):
 
 def run_auto_pool(binary, parent):
     state = parent / "auto"
-    port = unused_port()
     with auto_backend("fixture-one") as first, auto_backend("fixture-two") as second:
+        port = unused_port()
         urls = [f"http://127.0.0.1:{s.server_port}" for s in (first, second)]
         options = ["--directory", state, "--port", str(port), "--stream", "--tools"]
         second.ready = False
@@ -778,9 +792,9 @@ def run_auto_pool(binary, parent):
 
 def run_auto_concurrency(binary, parent):
     state = parent / "auto-concurrent"
-    port = unused_port()
     with contextlib.ExitStack() as stack:
         backends = [stack.enter_context(auto_backend(f"concurrent-{i}")) for i in range(3)]
+        port = unused_port()
         urls = [f"http://127.0.0.1:{backend.server_port}" for backend in backends]
         command = [binary, "setup", "auto"]
         subprocess.run([*command, *urls, "--directory", state, "--port", str(port)],
@@ -873,8 +887,8 @@ def vela_backend(topic):
 
 def run_vela_routing(binary, parent):
     state = parent / "vela-routing"
-    port = unused_port()
     with auto_backend("safe-text-first") as first, auto_backend("safe-text-second") as second, vela_backend("code") as vela:
+        port = unused_port()
         urls = [f"http://127.0.0.1:{backend.server_port}" for backend in (first, second)]
         subprocess.run([binary, "setup", "auto", *urls, "--directory", state, "--port", str(port)],
                        check=True, capture_output=True, timeout=30)
