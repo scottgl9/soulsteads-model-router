@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI only: independently pinned, fresh trusted public source checkout.
-PLATFORM_COMMIT=d45f494e2de6eb812d187f6564effc0ad38fd187
-PLATFORM_MANIFEST_SHA256=05b8007ba55e3c8e8a432d8fbc771245ea2375d9e99a6fe9b348c3aba44bc5d6
+PLATFORM_COMMIT=89cc9b9b4be956610146c7e3aaebe875b60cc197
+PLATFORM_MANIFEST_SHA256=b71508d9b29e40a8ffd15f032ef44a398223a57685e32942c8bac214b1e8761b
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
@@ -35,6 +35,7 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
   --component rust-local-registration \
   --component rust-loopback-cookie \
   --component rust-product-app \
+  --component rust-user-layout \
   --component rust-service-control \
   --component rust-service-launchd \
   --component rust-service-systemd \

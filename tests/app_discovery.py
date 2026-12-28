@@ -9,7 +9,8 @@ with tempfile.TemporaryDirectory(prefix='router-app-',dir='/tmp') as d:
  home=Path(d).resolve();os.environ['HOME']=str(home);os.environ['XDG_CONFIG_HOME']=str(home/'.config');os.environ['DISPLAY']=':99'
  root=home/'.soulsteads/router';root.parent.mkdir();b=home/'bin';b.mkdir()
  exe=b/'soulsteads-router';shutil.copyfile(binary,exe);exe.chmod(0o700)
- desktop=b/'soulsteads-router-desktop';desktop.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n');desktop.chmod(0o700)
+ desktop_dir=home/'.soulsteads/bin';desktop_dir.mkdir()
+ desktop=desktop_dir/'soulsteads-router-desktop';desktop.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n');desktop.chmod(0o700)
  f.INFERENCE_PORT=f.unused_port();f.DASHBOARD_PORT=f.unused_port();f.ORIGIN=f'http://127.0.0.1:{f.DASHBOARD_PORT}'
  subprocess.run([exe,'setup','init',root,'--port',str(f.INFERENCE_PORT)],check=True,capture_output=True)
  unit=home/'.config/systemd/user/soulsteads-router.service';unit.parent.mkdir(parents=True);unit.write_text('[Service]\nEnvironment="SOULSTEADS_ROUTER_DASHBOARD_PORT='+str(f.DASHBOARD_PORT)+'"\n')
@@ -20,7 +21,9 @@ with tempfile.TemporaryDirectory(prefix='router-app-',dir='/tmp') as d:
   other=f.DASHBOARD_PORT+1 if f.DASHBOARD_PORT<65535 else f.DASHBOARD_PORT-1
   result=run('--port',str(other));assert result.returncode==0 and result.stdout.splitlines()==['--port',str(other)]
   assert run('--port',str(other),'--open-setup',str(launcher)).returncode!=0
-  preference=home/'.config/soulsteads/desktop/router.port';preference.parent.mkdir(parents=True);preference.write_text(str(other)+'\n')
+  legacy=home/'.config/soulsteads/desktop/router.port';legacy.parent.mkdir(parents=True);legacy.write_text(str(other)+'\n')
+  assert run().stdout.splitlines()==['--port',str(f.DASHBOARD_PORT),'--open-setup',str(launcher)]
+  preference=home/'.soulsteads/router/desktop.port';preference.write_text(str(other)+'\n')
   result=run();assert result.returncode==0 and result.stdout.splitlines()==['--port',str(other)]
   assert run('--open-setup',str(launcher)).returncode!=0
   preference.write_text(str(f.DASHBOARD_PORT));assert run().stdout.splitlines()==['--port',str(f.DASHBOARD_PORT),'--open-setup',str(launcher)]
