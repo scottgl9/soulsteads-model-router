@@ -17,6 +17,14 @@ const FAVICON: &str = include_str!("../assets/favicon.svg");
 
 fn asset(body: impl Into<Body>, content_type: &'static str) -> Response {
     let mut response = Response::new(body.into());
+    // Distinguish this UI from another local service using the same port.
+    // The normal dashboard sign-in and session checks remain authoritative.
+    if content_type.starts_with("text/html") {
+        response.headers_mut().insert(
+            HeaderName::from_static("x-soulsteads-product"),
+            HeaderValue::from_static("router"),
+        );
+    }
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));

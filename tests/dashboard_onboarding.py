@@ -84,7 +84,8 @@ def check_onboarding(binary, directory, inference_port, dashboard_port, operator
     preview = {"action": "preview"}
 
     with running():
-        _, _, login_page = call("/dashboard")
+        _, login_headers, login_page = call("/dashboard")
+        assert login_headers["X-Soulsteads-Product"] == "router"
         assert b"data-first-run" in login_page
         assert b'<link rel="icon" href="/favicon.png" type="image/png">' in login_page
         assert b'<img src="/favicon.png" width="32" height="32" alt="">' in login_page
@@ -111,7 +112,9 @@ def check_onboarding(binary, directory, inference_port, dashboard_port, operator
         cookie = raw_cookie.split(";", 1)[0]
         assert not code_file.exists()
         assert post(reload_path, preview, cookie)[0] == 403
-        assert b"data-operator-session" in call("/dashboard", headers={"Cookie": cookie})[2]
+        _, dashboard_headers, dashboard_page = call("/dashboard", headers={"Cookie": cookie})
+        assert dashboard_headers["X-Soulsteads-Product"] == "router"
+        assert b"data-operator-session" in dashboard_page
         result, headers, body = call(status_path, headers={"Cookie": cookie})
         assert result == 200 and headers["Cache-Control"] == "no-store" and isinstance(json.loads(body), dict)
         assert call("/dashboard", port=inference_port)[0] == 404
