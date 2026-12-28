@@ -22,6 +22,15 @@ The root installer selects the latest stable release; the package catalog remain
   optional Agent Manager one-time dashboard launch over its private local
   socket. Existing access grants remain explicit; an operator screen does
   not grant workloads access to an upstream.
+- Add the local CLI setup and service commands, an optional desktop launcher
+  with explicit port preferences, and a private first-owner registration
+  flow. Native desktop support is optional and separate from the released
+  CLI archives; this release does not attest a native GUI build.
+- Review and recover portable Router settings using SQLite by default or an
+  explicitly configured PostgreSQL settings store. Synchronization is limited
+  to the health-poll and affinity-lease intervals; routes, listener settings,
+  credentials and Vela choices remain in native policy files. Inspection,
+  reviewed changes and recovery remain operator-controlled.
 
 ### Routing, capacity, and visibility
 
@@ -37,6 +46,14 @@ The root installer selects the latest stable release; the package catalog remain
   keep their existing behavior. Separate capacity exhaustion from the absence
   of a compatible serving route; requests refused at admission do not create
   or refresh an affinity lease.
+- Keep non-chat routes out of the generated text `auto` pool, preserve
+  streaming and verified tool capabilities, and size the generated client
+  concurrency allowance to eligible local lanes. Improve the dashboard's
+  distinction between available, busy and unavailable routes.
+- Optionally use a host-local Vela routing preference with explicit consent
+  to share the most recent ordinary user message. This remains a preference,
+  not authorization: eligible route, capability and capacity checks still
+  apply, and ordinary auto selection remains the fallback.
 - Queue briefly when capacity is unavailable, with fairness jitter, bounded
   deadlines, and strict expiry. Improve readiness and capability checks,
   loop detection, streaming tool-call handling, and fallback-storm protection.
@@ -55,6 +72,15 @@ The root installer selects the latest stable release; the package catalog remain
   Stop the old service before replacement, back up its private configuration,
   credentials and state, and keep existing files and ownership intact. The
   Debian package does not provision a policy or start a service.
+- Resolve an empty XDG config override correctly. Preserve a user-service
+  installation across package cleanup, report missing unit files clearly,
+  and keep setup, endpoint verification, policy-panel refreshes and
+  unsaved routing drafts consistent.
+- Install through the single root Bash installer (latest stable by default,
+  an explicit numeric release tag or `--source` by choice). Current source
+  includes a cached, locked `build.sh` with explicit local installation,
+  independently verified shared Platform snapshots, and a separate
+  quickstart demo. Neither installation path starts a service.
 - Use the exact prerelease archives for Linux x86-64 and ARM64, macOS Intel
   and Apple Silicon, or Debian packages for amd64 and arm64. Verify the
   release's `SHA256SUMS` before unpacking. The release workflow qualifies the
