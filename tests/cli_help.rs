@@ -27,3 +27,20 @@ fn status_help_never_treats_the_flag_as_a_configuration_file() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("status [CONFIG.yaml] [--json]"));
     }
 }
+
+#[test]
+fn setup_auto_help_describes_new_and_saved_configurations() {
+    let short = run(&["setup", "auto", "-h"]);
+    let long = run(&["setup", "auto", "--help"]);
+
+    for output in [&short, &long] {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+    assert_eq!(short.stdout, long.stdout);
+    let help = String::from_utf8_lossy(&long.stdout);
+    assert!(help.contains("setup auto BASE_URL [BASE_URL ...] [--directory DIR]"));
+    assert!(help.contains("setup auto [DIR] [--context TOKENS | --disable]"));
+    assert!(help.contains("auto model ID"));
+    assert!(!help.contains("setup connect"));
+}

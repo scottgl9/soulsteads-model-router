@@ -37,6 +37,18 @@ const SETUP_USAGE: &str = "Usage:
   soulsteads-router setup vela [DIR] --disable
   soulsteads-router setup vela-preview [--port PORT] < SAMPLE_TEXT
   soulsteads-router setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT";
+const AUTO_HELP: &str = "Route requests to eligible local inference servers with the auto model ID.
+
+Usage:
+  soulsteads-router setup auto BASE_URL [BASE_URL ...] [--directory DIR]
+      [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools]
+  soulsteads-router setup auto [DIR] [--context TOKENS | --disable]
+
+Supply server URLs to verify them and create a new configuration. Supply a
+setup directory to enable, adjust, or disable auto for saved endpoints.
+Use --stream to require verified streaming on every server. Use --tools to
+enable tools on servers that pass the check. Start or restart Router to apply
+the saved configuration.";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1774,6 +1786,10 @@ pub(super) async fn run(args: &[String]) -> io::Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&json!({"base_url": base_url, "models": models}))?
             );
+            Ok(())
+        }
+        [command, flag] if command == "auto" && matches!(flag.as_str(), "--help" | "-h") => {
+            println!("{AUTO_HELP}");
             Ok(())
         }
         [command, options @ ..] if command == "auto" => setup_auto(options).await,
