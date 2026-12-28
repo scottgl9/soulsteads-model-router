@@ -6,17 +6,27 @@ mod strict_json;
 #[path = "../vendor/soulsteads-platform/local_decision.rs"]
 mod local_decision;
 #[rustfmt::skip]
+#[allow(dead_code)] // Legacy renderers remain available to other consumers.
 #[path = "../vendor/soulsteads-platform/config_cli.rs"]
 mod config_cli;
 #[rustfmt::skip]
+#[allow(dead_code)] // Other Platform consumers use the direct driver functions.
 #[path = "../vendor/soulsteads-platform/config_postgres.rs"]
 mod config_postgres;
 #[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/config_reviews.rs"]
+mod config_reviews;
+#[rustfmt::skip]
+#[allow(dead_code)]
 #[path = "../vendor/soulsteads-platform/config_sqlite.rs"]
 mod config_sqlite;
 #[rustfmt::skip]
+#[allow(dead_code)]
 #[path = "../vendor/soulsteads-platform/config_store.rs"]
 mod config_store;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/database.rs"]
+mod database;
 #[rustfmt::skip]
 #[allow(dead_code)]
 #[path = "../vendor/soulsteads-platform/product_settings.rs"]

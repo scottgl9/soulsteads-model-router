@@ -1,16 +1,12 @@
 //! Owner-session-bound storage reviews on the Router operator console.
 use super::*;
 use crate::{
+    config_reviews::ReviewError,
     config_store::{Error, Intent},
     settings_storage,
 };
 
-const REVIEW_TIME: Duration = Duration::from_secs(300);
-
 pub(super) struct Review {
-    ticket: [u8; 32],
-    session: [u8; 32],
-    expires: Instant,
     confirmation: String,
     intent: Intent,
 }
@@ -18,7 +14,7 @@ pub(super) struct Review {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Ticket {
-    ticket: String,
+    ticket: uuid::Uuid,
 }
 
 fn session(console: &Console, headers: &HeaderMap) -> Option<[u8; 32]> {
@@ -71,61 +67,34 @@ pub(super) async fn preview(
     if session(&console, &headers) != Some(owner) {
         return unauthorized();
     }
-    let mut random = [0u8; 32];
-    if getrandom::fill(&mut random).is_err() {
-        return outcome(Error::Unavailable);
-    }
-    let ticket = random
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let ticket_digest = digest(&ticket);
-    let Ok(mut review) = console.storage_review.lock() else {
-        return outcome(Error::Unavailable);
-    };
-    *review = Some(Review {
-        ticket: ticket_digest,
-        session: owner,
-        expires: Instant::now() + REVIEW_TIME,
-        confirmation: plan.confirmation.clone(),
+    let public = plan.browser_review();
+    let review = Review {
+        confirmation: plan.confirmation,
         intent,
-    });
-    let console = Arc::downgrade(&console);
-    tokio::spawn(async move {
-        tokio::time::sleep(REVIEW_TIME).await;
-        if let Some(console) = console.upgrade()
-            && let Ok(mut review) = console.storage_review.lock()
-        {
-            review.take_if(|pending| pending.ticket == ticket_digest);
-        }
-    });
-    Json(json!({"ticket":ticket,"plan":plan})).into_response()
+    };
+    let ticket = match console.storage_reviews.issue(owner, review) {
+        Ok(ticket) => ticket,
+        Err(error) => return review_error(error),
+    };
+    // An operator can sign out in another tab while preview is awaiting I/O.
+    if session(&console, &headers) != Some(owner) {
+        forget(&console, owner);
+        return unauthorized();
+    }
+    Json(json!({"ticket":ticket,"plan":public})).into_response()
 }
 
-fn take_review(console: &Console, owner: [u8; 32], ticket: Ticket) -> Result<Review, Error> {
-    if ticket.ticket.len() != 64 || !ticket.ticket.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(Error::Invalid);
-    }
-    let ticket = digest(&ticket.ticket);
-    let mut review = console
-        .storage_review
-        .lock()
-        .map_err(|_| Error::Unavailable)?;
-    if review
-        .as_ref()
-        .is_some_and(|pending| Instant::now() >= pending.expires)
-    {
-        *review = None;
-    }
-    review
-        .take_if(|pending| pending.session == owner && pending.ticket == ticket)
-        .ok_or(Error::Conflict)
+fn review_error(error: ReviewError) -> Response {
+    let status = match error {
+        ReviewError::Expired => StatusCode::CONFLICT,
+        ReviewError::Busy => StatusCode::TOO_MANY_REQUESTS,
+        ReviewError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    (status, Json(json!({"error": error.to_string()}))).into_response()
 }
 
 pub(super) fn forget(console: &Console, owner: [u8; 32]) {
-    if let Ok(mut review) = console.storage_review.lock() {
-        review.take_if(|pending| pending.session == owner);
-    }
+    let _ = console.storage_reviews.revoke(&owner);
 }
 
 pub(super) async fn apply(
@@ -139,9 +108,9 @@ pub(super) async fn apply(
     let Ok(_permit) = console.storage_worker.try_acquire() else {
         return outcome(Error::Conflict);
     };
-    let review = match take_review(&console, owner, ticket) {
+    let review = match console.storage_reviews.take(&owner, ticket.ticket) {
         Ok(review) => review,
-        Err(error) => return outcome(error),
+        Err(error) => return review_error(error),
     };
     match settings_storage::apply(&console.app.path, &review.intent, &review.confirmation).await {
         Ok(status) => Json(status).into_response(),
@@ -157,8 +126,8 @@ pub(super) async fn cancel(
     let Some(owner) = session(&console, &headers) else {
         return unauthorized();
     };
-    match take_review(&console, owner, ticket) {
+    match console.storage_reviews.take(&owner, ticket.ticket) {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => outcome(error),
+        Err(error) => review_error(error),
     }
 }

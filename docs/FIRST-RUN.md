@@ -265,20 +265,28 @@ Vela choices are managed in that file.
 
 ```bash
 soulsteads-router storage --config "$state/config.yaml" status
+soulsteads-router storage --config "$state/config.yaml" postgres
 soulsteads-router storage --config "$state/config.yaml" sqlite
-soulsteads-router storage --config "$state/config.yaml" sqlite --confirm REVIEW
 ```
 
-Replace `REVIEW` with the exact confirmation printed by the preview. SQLite
-keeps a private copy beside the selected policy. To share the two values
+In a terminal, choose `postgres` to enter connection details once. The
+password stays hidden. Check the policy, database, role and scope before
+typing `yes`. Press Enter to cancel. Choose `sqlite` to keep the current
+settings on this installation and remove its saved connection. The shared
+copy stays available to other installations.
+
+SQLite keeps a private copy beside the selected policy. To share the two values
 across installations, use a dedicated Router settings database with verified
-TLS and the `soulsteads_router_settings_owner` role. Keep the connection
-profile in a private mode-0600 file. Select the same scope on the installations
-that should share values.
+TLS and the `soulsteads_router_settings_owner` role. Choose the same scope on
+each installation. In the console, each review belongs to the signed-in
+session, lasts two minutes and can be used once.
+
+For scripts, use a private mode-0600 connection profile. Request a preview
+with `--json` or `--preview`.
 
 ```bash
 soulsteads-router storage --config "$state/config.yaml" postgres \
-  --profile /absolute/private/router-postgres.json --scope team
+  --profile /absolute/private/router-postgres.json --scope team --json
 ```
 
 Review the plan, then repeat with `--confirm REVIEW`. `storage sync` reviews

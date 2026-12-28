@@ -209,29 +209,26 @@ pub(crate) async fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error
         Some(path) => path,
         None => crate::layout::user_policy()?,
     };
-    if let Some(intent) = args.storage.request()? {
-        if let Some(review) = &args.storage.confirmation {
-            let saved = apply(&path, &intent, review).await?;
-            if args.storage.json {
-                println!("{}", serde_json::to_string_pretty(&saved)?);
-            } else {
-                println!("{}", crate::config_cli::status_text(&saved));
-                println!("Restart Router to activate any policy values staged by the review.");
-            }
-        } else {
-            let plan = preview(&path, &intent).await?;
-            if args.storage.json {
-                println!("{}", serde_json::to_string_pretty(&plan)?);
-            } else {
-                println!("{}", crate::config_cli::review_text(&plan));
-            }
+    let (saved, restart) = if let Some(intent) = args.storage.request_for(Product::Router)? {
+        let plan = preview(&path, &intent).await?;
+        let context = format!("Router policy {:?}", path);
+        if let crate::config_cli::Decision::Report(report) =
+            args.storage.decision(&plan, &context)?
+        {
+            println!("{report}");
+            return Ok(());
         }
+        let saved = apply(&path, &intent, &plan.confirmation).await?;
+        (saved, !plan.changes.is_empty())
     } else {
-        let saved = status(&path).await?;
-        if args.storage.json {
-            println!("{}", serde_json::to_string_pretty(&saved)?);
-        } else {
-            println!("{}", crate::config_cli::status_text(&saved));
+        (status(&path).await?, false)
+    };
+    if args.storage.json {
+        println!("{}", serde_json::to_string_pretty(&saved)?);
+    } else {
+        println!("{}", crate::config_cli::status_text(&saved));
+        if restart {
+            println!("Restart Router to activate the new policy values.");
         }
     }
     Ok(())

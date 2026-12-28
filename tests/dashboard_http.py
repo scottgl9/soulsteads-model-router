@@ -184,6 +184,7 @@ def main(browser: bool) -> None:
                 ]
             )
         )
+        policy.chmod(0o600)
         process = subprocess.Popen(
             [str(BINARY), "./policy.yaml"],
             cwd=directory,

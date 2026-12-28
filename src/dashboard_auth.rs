@@ -45,7 +45,7 @@ mod storage;
 
 struct Console {
     routing_review: Option<Mutex<Option<reload::Review>>>,
-    storage_review: Mutex<Option<storage::Review>>,
+    storage_reviews: crate::config_reviews::Reviews<[u8; 32], storage::Review>,
     storage_worker: Semaphore,
     first_endpoint: bool,
     endpoint_checks: Semaphore,
@@ -81,15 +81,21 @@ impl Console {
         let mut sessions = self.sessions.lock().map_err(|_| ())?;
         let now = Instant::now();
         let previous = cookie_digest(headers);
-        sessions.retain(|key, deadline| Some(*key) != previous && *deadline > now);
-        if sessions.len() >= SESSION_LIMIT {
-            if let Some(oldest) = sessions
+        sessions.retain(|key, deadline| {
+            let keep = Some(*key) != previous && *deadline > now;
+            if !keep {
+                storage::forget(self, *key);
+            }
+            keep
+        });
+        if sessions.len() >= SESSION_LIMIT
+            && let Some(oldest) = sessions
                 .iter()
                 .min_by_key(|(_, deadline)| *deadline)
                 .map(|(key, _)| *key)
-            {
-                sessions.remove(&oldest);
-            }
+        {
+            sessions.remove(&oldest);
+            storage::forget(self, oldest);
         }
         sessions.insert(digest(&token), now + SESSION_TTL);
         HeaderValue::from_str(&format!(
@@ -1217,7 +1223,7 @@ pub(super) async fn from_env(
     let needs_setup = AtomicBool::new(accounts.needs_setup()?);
     let console = Arc::new(Console {
         routing_review,
-        storage_review: Mutex::new(None),
+        storage_reviews: Default::default(),
         storage_worker: Semaphore::new(1),
         first_endpoint,
         endpoint_checks: Semaphore::new(ENDPOINT_CHECK_LIMIT),
