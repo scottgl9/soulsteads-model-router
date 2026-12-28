@@ -22,6 +22,8 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash -s -- --source
 ```
 
+To try a published prerelease, use its exact tag with `--version`. If builds for other platforms are still pending, the installer needs `jq` to verify GitHub release metadata and install only the available, verified archive for your host. The default remains the latest stable release.
+
 The source option requires Git and the supported Rust build environment.
 Use a private temporary directory outside another Cargo workspace. It
 checks out the exact resolved official main commit, verifies its pinned

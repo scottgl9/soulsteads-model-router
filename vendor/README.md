@@ -41,7 +41,7 @@ The optional `rust-local-registration` module handles the private, one-use deskt
 ## Generated root installer
 
 The self-contained Bash `install.sh` is generated from the reviewed public
-Platform commit `3e17c0f9440ac65643f5184431249c865fe5781a`, independently
+Platform commit `147755eab640fb8271acab05cb8f6dd97f81062c`, independently
 of the product runtime gitlink. From a trusted checkout of that exact
 Platform commit, run `python3 -B tooling/installer/generate_dynamic.py router
 --check /absolute/path/to/router/install.sh` to reproduce and compare it.
