@@ -7,13 +7,17 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/release-manifest.py"
 exports = runpy.run_path(SCRIPT)
-TAG, REPO, COMMIT = "v0.4.0", "soulsteads/soulsteads-model-router", "a"*40
+with (ROOT / "Cargo.toml").open("rb") as manifest:
+    TAG = "v" + tomllib.load(manifest)["package"]["version"]
+WRONG_TAG = "v0.4.0"  # An existing stable release that belongs to another checkout.
+REPO, COMMIT = "soulsteads/soulsteads-model-router", "a"*40
 
 
 class ReleaseAssets(unittest.TestCase):
@@ -24,6 +28,26 @@ class ReleaseAssets(unittest.TestCase):
         self.names = exports["expected_names"](TAG)
         for name in self.names:
             (self.payload / name).write_text("Synthetic asset " + name)
+
+    def test_wrong_version_cannot_create_checksums_even_for_matching_filenames(self):
+        for platform in (None, "linux-x86_64"):
+            with self.subTest(platform=platform):
+                stage = self.root / (platform or "all")
+                stage.mkdir()
+                for name in exports["expected_names"](WRONG_TAG, platform):
+                    (stage / name).write_bytes(b"fixture")
+                with self.assertRaisesRegex(ValueError, "Cargo.toml"):
+                    exports["generate_checksums"](WRONG_TAG, stage, platform)
+                self.assertFalse((stage / "SHA256SUMS").exists())
+
+    def test_wrong_publication_tag_fails_before_remote_checks(self):
+        for prerelease in (True, False):
+            with self.subTest(prerelease=prerelease), patch("subprocess.check_output") as remote:
+                remote.side_effect = AssertionError("unexpected remote call")
+                with self.assertRaisesRegex(ValueError, "Cargo.toml"):
+                    exports["verify_published"](WRONG_TAG, REPO, "42", COMMIT,
+                                                expected_prerelease=prerelease)
+                remote.assert_not_called()
 
     def test_canonical_archive_ignores_ownership_mode_and_mtime(self):
         bundle = self.root / "router"
@@ -188,7 +212,11 @@ assert stat.S_IMODE((root / "smoke.key").stat().st_mode) == 0o600
         self.assertIn("contents: read", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("release upload", workflow)
-        self.assertIn("verify-published", workflow)
+        published = workflow.split("  verify-published:", 1)[1]
+        before_platform = published.split("bash scripts/verify-platform-source.sh", 1)[0]
+        self.assertIn("RELEASE_TAG: ${{ github.event.release.tag_name }}", before_platform)
+        self.assertIn('[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]', before_platform)
+        self.assertIn('[[ "$RELEASE_TAG" == "v$version" ]]', before_platform)
         self.assertIn("EXPECTED_PRERELEASE: ${{ github.event.release.prerelease }}", workflow)
         self.assertIn('--expected-prerelease "$EXPECTED_PRERELEASE"', workflow)
         self.assertIn('tests/first_endpoint_setup.py "$binary"', workflow)

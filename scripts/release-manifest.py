@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
+import tomllib
 
 # Verify the reviewed vendored component before use; no Platform checkout needed.
 _PLATFORM = runpy.run_path(str(Path(__file__).resolve().with_name("platform_components.py")))["load_component"]("python-release")
@@ -15,6 +16,13 @@ PRODUCT = "soulsteads-model-router"
 PLATFORMS = {"linux-x86_64": "amd64", "linux-aarch64": "arm64", "macos-arm64": None, "macos-x86_64": None}
 SEMVER = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 CHECKSUM = re.compile(r"([0-9a-f]{64})  ([a-zA-Z0-9_+.-]+)")
+
+
+def require_package_tag(tag):
+    with (Path(__file__).resolve().parents[1] / "Cargo.toml").open("rb") as manifest:
+        expected = "v" + tomllib.load(manifest)["package"]["version"]
+    if tag != expected or not SEMVER.fullmatch(tag):
+        raise ValueError(f"Release tag must match the numeric package version in Cargo.toml ({expected}).")
 
 
 def payloads(tag, platform):
@@ -34,6 +42,7 @@ pack = _PLATFORM["pack"]
 
 
 def generate_checksums(tag, directory, platform=None):
+    require_package_tag(tag)
     _PLATFORM["generate_checksums"](directory, expected_names(tag, platform),
                                      allow_debian_tilde=False)
 
@@ -43,6 +52,7 @@ def get_json(path):
 
 
 def verify_published(tag, repo, release_id, commit, *, expected_prerelease=False):
+    require_package_tag(tag)
     if type(expected_prerelease) is not bool:
         raise ValueError("Expected release channel must be a boolean.")
     if (not re.fullmatch(r"[0-9]+", release_id)
@@ -110,13 +120,14 @@ def main():
     if args.command == "archive":
         pack(args.bundle, args.output, args.epoch)
         return
-    if not SEMVER.fullmatch(args.tag):
-        parser.error("a numeric version tag is required")
-    if args.command == "checksums":
-        generate_checksums(args.tag, args.directory, args.platform)
-    else:
-        verify_published(args.tag, args.repo, args.release_id, args.commit,
-                         expected_prerelease=args.expected_prerelease == "true")
+    try:
+        if args.command == "checksums":
+            generate_checksums(args.tag, args.directory, args.platform)
+        else:
+            verify_published(args.tag, args.repo, args.release_id, args.commit,
+                             expected_prerelease=args.expected_prerelease == "true")
+    except ValueError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":
