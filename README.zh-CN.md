@@ -87,7 +87,7 @@ Router 将请求转发给你已运行的模型服务器。它不会下载或运�
 ## 安装 Model Router
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash
 ```
 
 此命令安装已发布的 **v0.4.0 CLI**，无需检出代码或安装 Rust；不会启动服务。如果已有模型服务器，请按照[发布版本快速入门](docs/SETUP.md#quickstart-with-a-release-binary)配置第一条实际路由。也提供 [Homebrew 和其他软件包](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md)。

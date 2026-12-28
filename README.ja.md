@@ -87,7 +87,7 @@ Router は既に稼働しているモデルサーバーにリクエストを転�
 ## Model Router をインストール
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash
 ```
 
 公開済みの **v0.4.0 CLI** をインストールします。チェックアウトや Rust は不要で、サービスは起動しません。既にモデルサーバーがある場合は、[リリース版クイックスタート](docs/SETUP.md#quickstart-with-a-release-binary)に従って最初の実際のルートを設定してください。[Homebrew とその他のパッケージ](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md)も利用できます。
