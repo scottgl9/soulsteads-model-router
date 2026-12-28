@@ -170,6 +170,7 @@
   let refreshDraft = null;
   const routingPreviews = new Map();
   const routingDisclosures = new Map();
+  const renderedDisclosures = [];
 
   // These are server-defined status vocabulary, not arbitrary identifiers.
   const healthLabels = new Set(["unknown", "unreachable", "reachable", "advertised", "ready", "serving", "stale", "cooling_down"]);
@@ -240,6 +241,7 @@
     document.querySelector(".masthead .subtitle").textContent = "Read-only operator dashboard";
     routingPreviews.clear();
     routingDisclosures.clear();
+    renderedDisclosures.length = 0;
     closeRoutingDraft();
     newDraft.hidden = true;
     empty(summary, "No router status loaded."); empty(byId("realtime-telemetry"), "No telemetry loaded.");
@@ -1468,9 +1470,7 @@
     summary.append(element("span", title), element("span", hint, "disclosure-hint"));
     details.append(summary);
     details.open = Boolean(state[key]);
-    details.addEventListener("toggle", () => {
-      if (details.isConnected) state[key] = details.open;
-    });
+    renderedDisclosures.push({ details, state, key });
     return details;
   }
 
@@ -1670,6 +1670,10 @@
   }
 
   function renderRoutingPolicies(data) {
+    // A filter or refresh can redraw before the queued toggle event fires.
+    // Capture the live state while the old panels are still attached.
+    for (const { details, state, key } of renderedDisclosures) state[key] = details.open;
+    renderedDisclosures.length = 0;
     clear(routingNode);
     const policies = data.routing_policies;
     if (!policies || typeof policies !== "object" || Array.isArray(policies)) {

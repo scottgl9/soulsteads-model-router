@@ -273,6 +273,15 @@ try {
   assert.match(await aliasCatalog.innerText(), /Proxy endpoint\s+Unavailable[\s\S]*Physical route\s+missing-physical[\s\S]*Physical endpoint\s+Unavailable/);
   assert.doesNotMatch(await aliasCatalog.innerText(), /fixture-hidden-value/);
   await mapSearch.clear();
+  // Redraw immediately after the native click, before its queued toggle event.
+  const selectionOpenAfterFilter = () => page.evaluate(() => {
+    const panel = () => document.querySelector('[aria-label="Selection order for fixture-shadow"]').closest("details");
+    panel().querySelector("summary").click();
+    document.getElementById("routing-policy-filter").dispatchEvent(new Event("input", { bubbles: true }));
+    return panel().open;
+  });
+  assert.equal(await selectionOpenAfterFilter(), true, "filtering must keep a just-opened selection panel open");
+  assert.equal(await selectionOpenAfterFilter(), false, "filtering must keep a just-closed selection panel closed");
   for (const disclosure of await page.getByText("Detailed selection order", {exact: true}).all()) await disclosure.click();
   const routingText = await page.locator("#routing-policies").innerText();
   assert.match(routingText, /fixture-routing-alias[\s\S]*active mode[\s\S]*version fixture-1/i);
