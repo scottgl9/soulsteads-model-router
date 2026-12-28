@@ -90,7 +90,9 @@ O pacote publicado exige um servidor de modelos existente para configurar uma ro
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-Isso instala a **CLI v0.4.0** publicada, sem checkout do repositório nem Rust; não inicia um serviço. Se você já tiver um servidor de modelos, siga o [guia rápido da versão publicada](docs/SETUP.md#quickstart-with-a-release-binary) para configurar sua primeira rota real. [Homebrew e outros pacotes](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) também estão disponíveis.
+Isso instala a **versão estável mais recente da CLI** publicada (atualmente v0.4.0), sem checkout do repositório nem Rust; não inicia um serviço. Se você já tiver um servidor de modelos, siga o [guia rápido da versão publicada](docs/SETUP.md#quickstart-with-a-release-binary) para configurar sua primeira rota real. [Homebrew e outros pacotes](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) também estão disponíveis.
+
+[Escolher uma versão ou compilar a partir do código-fonte](docs/SETUP.md#choose-an-installation-version).
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 

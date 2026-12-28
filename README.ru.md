@@ -90,7 +90,9 @@ Router пересылает запросы на серверы моделей, �
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-Команда устанавливает опубликованный **CLI v0.4.0** без получения копии репозитория и без Rust; она не запускает службу. Если сервер моделей уже есть, следуйте [быстрому старту опубликованной версии](docs/SETUP.md#quickstart-with-a-release-binary), чтобы настроить первый реальный маршрут. Также доступны [Homebrew и другие пакеты](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md).
+Команда устанавливает **последнюю опубликованную стабильную версию CLI** (сейчас v0.4.0) без получения копии репозитория и без Rust; она не запускает службу. Если сервер моделей уже есть, следуйте [быстрому старту опубликованной версии](docs/SETUP.md#quickstart-with-a-release-binary), чтобы настроить первый реальный маршрут. Также доступны [Homebrew и другие пакеты](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md).
+
+[Выбрать версию или собрать из исходного кода](docs/SETUP.md#choose-an-installation-version).
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 

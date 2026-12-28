@@ -90,7 +90,9 @@ Paket yang telah dipublikasikan membutuhkan server model yang sudah ada untuk me
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-Ini menginstal **CLI v0.4.0** yang telah dipublikasikan, tanpa checkout repositori atau Rust; tidak memulai layanan. Jika sudah mempunyai server model, ikuti [panduan mulai cepat versi rilis](docs/SETUP.md#quickstart-with-a-release-binary) untuk mengonfigurasi rute nyata pertama. [Homebrew dan paket lain](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) juga tersedia.
+Ini menginstal **CLI stabil terbaru yang telah dipublikasikan** (saat ini v0.4.0), tanpa checkout repositori atau Rust; tidak memulai layanan. Jika sudah mempunyai server model, ikuti [panduan mulai cepat versi rilis](docs/SETUP.md#quickstart-with-a-release-binary) untuk mengonfigurasi rute nyata pertama. [Homebrew dan paket lain](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) juga tersedia.
+
+[Pilih versi atau bangun dari kode sumber](docs/SETUP.md#choose-an-installation-version).
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 

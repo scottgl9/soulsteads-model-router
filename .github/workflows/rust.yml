@@ -73,9 +73,13 @@ jobs:
       run: |
         qa_home=$(mktemp -d "$RUNNER_TEMP/model-router-release-install.XXXXXXXX")
         trap 'rm -rf -- "$qa_home"' EXIT
-        cat install.sh | env HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share" bash
+        export HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share"
+        set -o pipefail
+        cat install.sh | bash | tee "$qa_home/install.log"
+        selected=$(sed -n 's/^Installed router v\([0-9]*\.[0-9]*\.[0-9]*\): .*/\1/p' "$qa_home/install.log")
+        test -n "$selected"
         test -x "$qa_home/.soulsteads/bin/soulsteads-router"
-        "$qa_home/.soulsteads/bin/soulsteads-router" --version | grep -F '0.4.0'
+        test "$("$qa_home/.soulsteads/bin/soulsteads-router" --version)" = "soulsteads-router $selected"
     - name: Verify user and system service layout previews
       run: python3 -B tests/service_install_validation.py --binary target/debug/soulsteads-router
     - name: Verify standalone Bash quickstart

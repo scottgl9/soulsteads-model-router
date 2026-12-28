@@ -74,11 +74,13 @@ later. Use a trusted network or loopback; do not expose Router directly to the i
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-This installs the published **v0.4.0 CLI**, without a checkout or Rust; it
+This installs the **latest stable published CLI** (currently v0.4.0), without a checkout or Rust; it
 does not start a service. If you already have a model server, follow the
 [release quickstart](docs/SETUP.md#quickstart-with-a-release-binary) to
 configure your first real route.
 [Homebrew and other packages](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) are also available.
+
+[Choose a version or build from source](docs/SETUP.md#choose-an-installation-version).
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 

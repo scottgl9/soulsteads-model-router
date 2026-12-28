@@ -9,6 +9,26 @@
 This guide starts a text-only gateway in the foreground. It does not install a
 model server, migrate an existing client, or replace another gateway.
 
+## Choose an installation version
+
+The root installer installs the latest stable release on supported Linux or
+macOS by default. It verifies the release's exact `SHA256SUMS` entry before
+extracting and checking the executable. It does not start a service or
+replace a different installed binary. To select a particular published
+numeric tag or build the official current source instead:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash -s -- --version v0.4.0
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash -s -- --source
+```
+
+The source option requires Git and the supported Rust build environment.
+Use a private temporary directory outside another Cargo workspace. It
+checks out the exact resolved official main commit, verifies its pinned
+Platform source, and uses the locked root `build.sh`. Neither path is a
+fallback for the other. Use `SOULSTEADS_BIN_DIR` to select an absolute
+user-owned installation directory if you need a separate source build.
+
 ## Quickstart with a release binary
 
 For a normal installation without running the demonstration, follow

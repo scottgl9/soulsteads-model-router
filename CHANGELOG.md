@@ -5,7 +5,7 @@
 Changes since [`v0.4.0`](https://github.com/soulsteads/soulsteads-model-router/releases/tag/v0.4.0).
 
 This GitHub prerelease is for testing native binaries before a stable rollout.
-The stable installer and package catalog remain pinned to v0.4.0.
+The root installer selects the latest stable release; the package catalog remains pinned to v0.4.0.
 
 ### Set up and manage the router
 

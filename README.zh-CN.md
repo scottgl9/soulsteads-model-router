@@ -90,7 +90,9 @@ Router 将请求转发给你已运行的模型服务器。它不会下载或运�
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-此命令安装已发布的 **v0.4.0 CLI**，无需检出代码或安装 Rust；不会启动服务。如果已有模型服务器，请按照[发布版本快速入门](docs/SETUP.md#quickstart-with-a-release-binary)配置第一条实际路由。也提供 [Homebrew 和其他软件包](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md)。
+此命令安装已发布的 **最新稳定版 CLI**（目前为 v0.4.0），无需检出代码或安装 Rust；不会启动服务。如果已有模型服务器，请按照[发布版本快速入门](docs/SETUP.md#quickstart-with-a-release-binary)配置第一条实际路由。也提供 [Homebrew 和其他软件包](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md)。
+
+[选择版本或从源码构建](docs/SETUP.md#choose-an-installation-version).
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 

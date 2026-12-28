@@ -37,3 +37,13 @@ product verification; no runtime or package-consumer fetch is required.
 The build also includes the exact `rust-strict-json` component for bounded parsing with duplicate-key rejection. The optional `rust-local-decision` client uses it for local Vela choices. Operator consent, allowed inputs, and execution policy stay in this product.
 
 The optional `rust-local-registration` module handles the private, one-use desktop setup page. Owner records, password checks and sessions stay in this product.
+
+## Generated root installer
+
+The self-contained Bash `install.sh` is generated from the reviewed public
+Platform commit `3e17c0f9440ac65643f5184431249c865fe5781a`, independently
+of the product runtime gitlink. From a trusted checkout of that exact
+Platform commit, run `python3 -B tooling/installer/generate_dynamic.py router
+--check /absolute/path/to/router/install.sh` to reproduce and compare it.
+The product source verifier also checks the reviewed generated script's
+SHA-256. No Python is required to run the installer.

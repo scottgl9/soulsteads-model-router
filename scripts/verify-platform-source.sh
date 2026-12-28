@@ -48,3 +48,7 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
 # 3acb9dde07738eebe58d3f11fbcb55e620de1c2619c4439c6dd1fc27977f0f2e
 printf '%s  %s\n' '63f909549c59d375affb37ab40a3cf3dc72198af565256afda91589af4079866' 'vendor/soulsteads-build.sha256' | shasum -a 256 -c -
 (cd vendor && shasum -a 256 -c soulsteads-build.sha256)
+
+# Generated root installer, independently pinned to reviewed public Platform
+# 3e17c0f9440ac65643f5184431249c865fe5781a (not the runtime gitlink).
+printf '%s  %s\n' 'ca9c307c677ce32278b465df13ecb33db98ad5ac5cb15fbe8686e894e4d6772f' 'install.sh' | shasum -a 256 -c -

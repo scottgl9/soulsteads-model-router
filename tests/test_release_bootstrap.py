@@ -12,15 +12,15 @@ SCRIPT = ROOT / "install.sh"
 
 
 class ReleaseBootstrapTest(unittest.TestCase):
-    def pipeline(self, content, *, dry_run=False, failed_download=True):
+    def pipeline(self, content, *, help_only=False, failed_download=True):
         readme = (ROOT / "README.md").read_text()
         section = readme.split("## Install Model Router\n", 1)[1]
         command = section.split("```bash\n", 1)[1].split("\n```", 1)[0]
         self.assertEqual(command,
                          "curl -fsSL https://raw.githubusercontent.com/soulsteads/"
                          "soulsteads-model-router/main/install.sh | bash")
-        if dry_run:
-            command += " -s -- --dry-run"
+        if help_only:
+            command += " -s -- --help"
         with tempfile.TemporaryDirectory(prefix="router-bootstrap-") as directory:
             root = Path(directory)
             fixture = root / "download"
@@ -57,10 +57,10 @@ class ReleaseBootstrapTest(unittest.TestCase):
         self.assertEqual(result.stdout, "")
 
     def test_complete_download_reaches_actual_script(self):
-        result = self.pipeline(SCRIPT.read_bytes(), dry_run=True, failed_download=False)
+        result = self.pipeline(SCRIPT.read_bytes(), help_only=True, failed_download=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("router v", result.stdout)
-        self.assertIn("SHA-256:", result.stdout)
+        self.assertIn("Usage: install.sh", result.stdout)
+        self.assertIn("latest stable GitHub release", result.stdout)
 
 
 if __name__ == "__main__":
