@@ -2,11 +2,13 @@
 """Exercise service installation without loading a service or contacting a provider."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import pwd
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,6 +76,60 @@ def check_launch_agent(binary: Path, root: Path) -> None:
         raise SystemExit("LaunchAgent did not preserve XDG_CONFIG_HOME")
 
 
+def check_private_service(binary: Path, root: Path) -> None:
+    home = root / "private"
+    home.mkdir(mode=0o700)
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME="")
+    env.pop("SOULSTEADS_ROUTER_CONFIG", None)
+    option = "--private-executable"
+    account = pwd.getpwuid(os.getuid()).pw_name
+    for flags in [("--system", "--run-as", account, option), (option, option)]:
+        assert invoke(binary, env, *flags, "--dry-run").returncode != 0
+        assert invoke(binary, env, *flags).returncode != 0
+    flags = ["--user", option, "--dashboard-port", "4412", "--require-setup-code"]
+    if sys.platform != "linux":
+        assert invoke(binary, env, *flags, "--dry-run").returncode != 0
+        assert not any(home.iterdir())
+        return
+
+    # Exercise both build-tree and installed permissions under any shell umask.
+    installed = root / "soulsteads-router"
+    shutil.copyfile(binary, installed)
+    installed.chmod(0o775)
+    assert invoke(installed, env, *flags, "--dry-run").returncode != 0
+    installed.chmod(0o755)
+    preview = invoke(installed, env, *flags, "--dry-run")
+    assert preview.returncode == 0, preview.stderr
+    assert not any(home.iterdir())
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    executable = home / ".soulsteads/services/soulsteads-router" / digest / "soulsteads-router"
+    unit = home / ".config/systemd/user/soulsteads-router.service"
+    assert preview.stdout.startswith(f"Would install {unit}\n\n")
+    expected = preview.stdout.split("\n\n", 1)[1].removesuffix("\n")
+    assert f'ExecStartPre="{executable}" --check-config ' in expected
+    assert f'ExecStart="{executable}" ' in expected
+    assert 'SOULSTEADS_ROUTER_DASHBOARD_PORT=4412' in expected
+    assert 'SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE=1' in expected
+
+    policy = home / ".soulsteads/router"
+    subprocess.run([installed, "setup", "init", "--port", "4411"], env=env,
+                   capture_output=True, check=True, timeout=15)
+    result = invoke(installed, env, *flags)
+    assert result.returncode == 0, result.stderr
+    assert unit.read_text() == expected
+    assert executable.read_bytes() == binary.read_bytes()
+    assert executable.stat().st_mode & 0o777 == 0o700
+    receipt = executable.parent / (hashlib.sha256(unit.read_bytes()).hexdigest() + ".service")
+    assert receipt.read_bytes() == unit.read_bytes()
+    assert receipt.stat().st_mode & 0o777 == 0o600
+    assert (policy / "client.key").read_text().strip() not in result.stdout
+    assert not (policy / "dashboard").exists()
+    assert invoke(installed, env, *flags).returncode != 0
+    assert unit.read_text() == expected
+    assert invoke(installed, env, "--user").returncode != 0
+    assert unit.read_text() == expected
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True, type=Path)
@@ -83,6 +139,9 @@ def main() -> None:
         raise SystemExit(f"binary is not a regular file: {binary}")
     if os.getuid() == 0:
         raise SystemExit("fixture requires a non-root invoking account")
+
+    with tempfile.TemporaryDirectory() as temporary:
+        check_private_service(binary, Path(temporary).resolve())
 
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()

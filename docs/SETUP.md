@@ -201,8 +201,8 @@ ordinary text.
 
 ## 5. Optional background service
 
-Only do this after the foreground checks pass. The installer uses the current
-absolute executable and the new per-user policy location
+Only do this after the foreground checks pass. By default, the installer uses
+the current absolute executable and the new per-user policy location
 `~/.soulsteads/router/config.yaml` (or an explicit absolute `SOULSTEADS_ROUTER_CONFIG`).
 These service defaults apply to source builds containing this change; the
 published v0.4.0 CLI uses its version-matched setup guide. XDG still selects
@@ -222,7 +222,12 @@ Keep that code private. Applications connect to the inference port using
 Omit both dashboard options to install an inference-only service.
 On macOS, installing the LaunchAgent also sets it up to start at future logins.
 
-For a user service, first copy the reviewed executable somewhere stable on your
+Choose one installation method. For a versioned Linux package, see
+[Keep a Linux user service across package cleanup](#keep-a-linux-user-service-across-package-cleanup).
+
+### User service from a stable path
+
+First copy the reviewed executable somewhere stable on your
 `PATH` (for example `~/.soulsteads/bin/soulsteads-router`), then run the copy:
 
 ```sh
@@ -265,6 +270,38 @@ systemctl --user enable soulsteads-router.service
 systemctl --user start soulsteads-router.service
 systemctl --user status soulsteads-router.service
 ```
+
+### Keep a Linux user service across package cleanup
+
+If the executable lives in a versioned directory such as the Homebrew Cellar,
+use the following option when installing a new Linux user service. Review the
+preview first. Include your dashboard options in both commands if needed.
+
+```sh
+soulsteads-router service install --user --private-executable --dry-run
+soulsteads-router service install --user --private-executable
+systemctl --user daemon-reload
+```
+
+The installer puts a private copy of the executable and an archive of the
+unit in `~/.soulsteads/services/soulsteads-router/<sha256>/`. The service
+runs this copy even after a package upgrade or cleanup. The Router CLI checks
+the executable digest and compares the unit with its archive before acting
+on the service. Installation does not start or enable it. Use
+`soulsteads-router service start` to run it now. Use
+`soulsteads-router service enable` to start at future logins.
+
+To migrate an existing service or adopt a newer executable, record the current
+policy path, dashboard options and login setting. If Linuxbrew already removed
+the executable, follow the [stopped service recovery instructions](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md#linux-user-services-after-an-upgrade)
+first. Use the CLI that controls the existing service to run
+`soulsteads-router service stop` and `soulsteads-router service uninstall --yes`.
+This keeps your settings, keys and any private copies and archives. If your
+original policy has a custom path, export `SOULSTEADS_ROUTER_CONFIG` first.
+Run the commands above with the reviewed CLI and the same dashboard options.
+Restore the intended startup and login settings after reviewing the new unit.
+
+### Linux system service
 
 For a Linux system service, run the installer as an administrator and select an
 existing non-root account explicitly. It writes only the fixed

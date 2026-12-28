@@ -54,6 +54,11 @@ mod router_app;
 #[allow(dead_code)]
 #[path = "../vendor/soulsteads-platform/user_service.rs"]
 mod user_service;
+#[cfg(target_os = "linux")]
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/private_service.rs"]
+mod private_service;
 #[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/product_app.rs"]
 mod product_app;

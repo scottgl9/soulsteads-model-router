@@ -11,6 +11,8 @@ use std::{
 };
 
 const SYSTEM_UNIT_DIRECTORY: &str = "/etc/systemd/system";
+#[cfg(target_os = "linux")]
+const PRODUCT: &str = "soulsteads-router";
 const UNIT_NAME: &str = "soulsteads-router.service";
 const LAUNCHD_UNIT_NAME: &str = "org.soulsteads.router.plist";
 
@@ -25,7 +27,7 @@ struct Account {
     home: PathBuf,
 }
 
-const USAGE: &str = "usage: soulsteads-router service install [--user [--dashboard | --dashboard-port PORT] | --system --run-as USER] [--dry-run] [--require-setup-code]";
+const USAGE: &str = "usage: soulsteads-router service install [--user [--private-executable] [--dashboard | --dashboard-port PORT] | --system --run-as USER] [--dry-run] [--require-setup-code]";
 
 struct Dashboard {
     port: u16,
@@ -68,8 +70,38 @@ struct Install {
     scope: Scope,
     run_as: Option<String>,
     dry_run: bool,
+    #[cfg(target_os = "linux")]
+    private_executable: bool,
     dashboard_port: Option<u16>,
     require_setup_code: bool,
+}
+
+impl Install {
+    fn executable(&self) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        #[cfg(target_os = "linux")]
+        if self.private_executable {
+            return Ok(crate::private_service::destination(PRODUCT)?);
+        }
+        Ok(current_executable()?)
+    }
+
+    fn publish(
+        &self,
+        directory: &Path,
+        name: &str,
+        unit: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        #[cfg(target_os = "linux")]
+        if self.private_executable {
+            return Ok(crate::private_service::install(
+                PRODUCT,
+                &directory.join(name),
+                unit,
+            )?);
+        }
+        let directory = secure_directory(directory, self.scope == Scope::User)?;
+        Ok(write_new(&directory, name, unit.as_bytes())?)
+    }
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -77,7 +109,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         || matches!(args, [action, flag] if action == "install" && (flag == "--help" || flag == "-h"))
     {
         println!(
-            "{USAGE}\n\nInstall a service definition without starting it. The default is a user service.\n  --dashboard             Include the local operator console on port 4012.\n  --dashboard-port PORT   Include the console on a different port.\n                          Managed setups allow endpoint editing after sign-in.\n  --require-setup-code    Require the host setup code for first enrollment.\n  --dry-run               Preview the unit without creating files.\nUser controls: service start|stop|restart|status [--json]|enable|disable|uninstall --yes."
+            "{USAGE}\n\nInstall a service definition without starting it. The default is a user service.\n  --dashboard             Include the local operator console on port 4012.\n  --dashboard-port PORT   Include the console on a different port.\n                          Managed setups allow endpoint editing after sign-in.\n  --require-setup-code    Require the host setup code for first enrollment.\n  --private-executable    Keep a verified executable copy for a Linux user service.\n  --dry-run               Preview the unit without creating files.\nUser controls: service start|stop|restart|status [--json]|enable|disable|uninstall --yes."
         );
         return Ok(());
     }
@@ -85,7 +117,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return control_user(args);
     }
     let install = parse(args)?;
-    let executable = current_executable()?;
     let (account, config_home) = match install.scope {
         Scope::User => {
             if unsafe { libc::geteuid() } == 0 {
@@ -101,6 +132,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             (Some(account), config_home)
         }
     };
+    let executable = install.executable()?;
     let config = match install.scope {
         Scope::User => absolute_clean(&crate::layout::user_policy()?)?,
         Scope::System => PathBuf::from(crate::layout::SYSTEM_CONFIG),
@@ -158,8 +190,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             return Err("The dashboard and inference listener need different ports. Use --dashboard-port PORT.".into());
         }
     }
-    let directory = secure_directory(&directory, install.scope == Scope::User)?;
-    write_new(&directory, name, unit.as_bytes())?;
+    install.publish(&directory, name, &unit)?;
     println!(
         "Installed {}. No service was enabled or started.",
         destination.display()
@@ -193,8 +224,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Read only the fixed installed dashboard port; do not infer a remote URL.
 pub(crate) fn installed_dashboard_port() -> Result<Option<u16>, Box<dyn std::error::Error>> {
-    use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     if let Some(value) = env::var_os("SOULSTEADS_ROUTER_DASHBOARD_PORT") {
         let port = value
             .to_str()
@@ -203,34 +232,9 @@ pub(crate) fn installed_dashboard_port() -> Result<Option<u16>, Box<dyn std::err
             .ok_or("Invalid dashboard port; use app --port PORT.")?;
         return Ok(Some(port));
     }
-    let home = env::var_os("HOME").ok_or("HOME is required")?;
-    let path = if cfg!(target_os = "macos") {
-        absolute_clean(Path::new(&home))?
-            .join("Library/LaunchAgents")
-            .join(LAUNCHD_UNIT_NAME)
-    } else {
-        user_config_home()?.join("systemd/user").join(UNIT_NAME)
+    let Some(text) = installed_definition()? else {
+        return Ok(None);
     };
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o022 != 0
-        || metadata.nlink() != 1
-        || metadata.len() > 65536
-    {
-        return Err("Unsafe Router service definition; use app --port PORT.".into());
-    }
-    let mut text = String::new();
-    file.take(65537).read_to_string(&mut text)?;
     let mut ports = Vec::new();
     for line in text.lines().map(str::trim) {
         let value = line
@@ -252,6 +256,51 @@ pub(crate) fn installed_dashboard_port() -> Result<Option<u16>, Box<dyn std::err
     }
 }
 
+fn user_definition() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let home = env::var_os("HOME").ok_or("HOME is required")?;
+    let home = absolute_clean(Path::new(&home))?;
+    Ok(if cfg!(target_os = "macos") {
+        home.join("Library/LaunchAgents").join(LAUNCHD_UNIT_NAME)
+    } else {
+        user_config_home()?.join("systemd/user").join(UNIT_NAME)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn installed_definition() -> Result<Option<String>, Box<dyn std::error::Error>> {
+    Ok(crate::private_service::installed_definition(
+        PRODUCT,
+        &user_definition()?,
+    )?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn installed_definition() -> Result<Option<String>, Box<dyn std::error::Error>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(user_definition()?)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o022 != 0
+        || metadata.nlink() != 1
+        || metadata.len() > 65536
+    {
+        return Err("Unsafe Router service definition; use app --port PORT.".into());
+    }
+    let mut text = String::new();
+    file.take(65537).read_to_string(&mut text)?;
+    Ok(Some(text))
+}
+
 fn control_user(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (action, json) = match args {
         [action] if matches!(action.as_str(), "start" | "stop" | "restart" | "status" | "enable" | "disable") => (action.as_str(), false),
@@ -263,13 +312,15 @@ fn control_user(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if unsafe { libc::geteuid() } == 0 {
         return Err("refusing to control a user service as root".into());
     }
-    let home = env::var_os("HOME").ok_or("HOME is required")?;
-    let home = absolute_clean(Path::new(&home))?;
-    let definition = if cfg!(target_os = "macos") {
-        home.join("Library/LaunchAgents").join(LAUNCHD_UNIT_NAME)
-    } else {
-        user_config_home()?.join("systemd/user").join(UNIT_NAME)
+    let definition = user_definition()?;
+    #[cfg(target_os = "linux")]
+    let output = {
+        // Preserve the direct installer's physical caller check. Platform also
+        // verifies an installed private copy under the service definition lock.
+        current_executable()?;
+        crate::private_service::control(PRODUCT, &definition, action, json)?
     };
+    #[cfg(not(target_os = "linux"))]
     let output = crate::user_service::control(
         UNIT_NAME,
         Some("org.soulsteads.router"),
@@ -289,6 +340,7 @@ fn parse(args: &[String]) -> Result<Install, String> {
     let mut scope = Scope::User;
     let mut run_as = None;
     let mut dry_run = false;
+    let mut private_executable = false;
     let mut dashboard_port = None;
     let mut scope_set = false;
     let mut require_setup_code = false;
@@ -333,11 +385,15 @@ fn parse(args: &[String]) -> Result<Install, String> {
                         .ok_or("Choose a dashboard port from 1024 to 65535.")?
                 });
             }
+            "--private-executable" if !private_executable => private_executable = true,
             "--dry-run" if !dry_run => dry_run = true,
             "--require-setup-code" if !require_setup_code => require_setup_code = true,
             _ => return Err(USAGE.into()),
         }
         index += 1;
+    }
+    if private_executable && (scope != Scope::User || !cfg!(target_os = "linux")) {
+        return Err("--private-executable requires a Linux user service".into());
     }
     if scope == Scope::User && run_as.is_some() {
         return Err("--run-as is only valid with --system".into());
@@ -352,6 +408,8 @@ fn parse(args: &[String]) -> Result<Install, String> {
         scope,
         run_as,
         dry_run,
+        #[cfg(target_os = "linux")]
+        private_executable,
         dashboard_port,
         require_setup_code,
     })

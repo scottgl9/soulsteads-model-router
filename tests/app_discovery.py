@@ -31,4 +31,22 @@ with tempfile.TemporaryDirectory(prefix='router-app-',dir='/tmp') as d:
   result=run('--port',str(f.DASHBOARD_PORT));assert result.returncode==0 and result.stdout.splitlines()==['--port',str(f.DASHBOARD_PORT),'--open-setup',str(launcher)]
   preference.write_text('invalid');assert run().returncode!=0
   assert run('--port',str(f.DASHBOARD_PORT)).returncode==0
+  preference.unlink()
+  unit.unlink()
+  subprocess.run([exe, 'service', 'install', '--user', '--private-executable',
+                  '--dashboard-port', str(f.DASHBOARD_PORT)], check=True, capture_output=True, timeout=20)
+  result = run()
+  assert result.returncode == 0, result.stderr
+  assert result.stdout.splitlines() == ['--port', str(f.DASHBOARD_PORT), '--open-setup', str(launcher)]
+  original = unit.read_text()
+  changed = original.replace(f'DASHBOARD_PORT={f.DASHBOARD_PORT}', f'DASHBOARD_PORT={other}')
+  for prefix in ('ExecStart=', '  ExecStart = '):
+   unit.write_text(changed.replace('ExecStart=', prefix))
+   result = run()
+   assert result.returncode != 0 and not result.stdout, prefix
+  unit.write_text(original)
+  archive, = (home / '.soulsteads/services/soulsteads-router').glob('*/*.service')
+  archive.write_text('# changed')
+  result = run()
+  assert result.returncode != 0 and not result.stdout
  print('PASS Router custom port, automatic matching launcher, and mismatch refusal')
