@@ -73,7 +73,7 @@ jobs:
       run: |
         qa_home=$(mktemp -d "$RUNNER_TEMP/model-router-release-install.XXXXXXXX")
         trap 'rm -rf -- "$qa_home"' EXIT
-        cat scripts/install-release.sh | env HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share" bash
+        cat install.sh | env HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share" bash
         test -x "$qa_home/.soulsteads/bin/soulsteads-router"
         "$qa_home/.soulsteads/bin/soulsteads-router" --version | grep -F '0.4.0'
     - name: Verify user and system service layout previews

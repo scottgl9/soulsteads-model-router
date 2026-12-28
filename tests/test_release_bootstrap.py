@@ -8,7 +8,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts/install-release.sh"
+SCRIPT = ROOT / "install.sh"
 
 
 class ReleaseBootstrapTest(unittest.TestCase):
@@ -18,7 +18,7 @@ class ReleaseBootstrapTest(unittest.TestCase):
         command = section.split("```bash\n", 1)[1].split("\n```", 1)[0]
         self.assertEqual(command,
                          "curl -fsSL https://raw.githubusercontent.com/soulsteads/"
-                         "soulsteads-model-router/main/scripts/install-release.sh | bash")
+                         "soulsteads-model-router/main/install.sh | bash")
         if dry_run:
             command += " -s -- --dry-run"
         with tempfile.TemporaryDirectory(prefix="router-bootstrap-") as directory:

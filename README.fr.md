@@ -87,7 +87,7 @@ Le paquet publié nécessite un serveur de modèles existant pour configurer une
 ## Installer Model Router
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
 Cette commande installe l’**interface en ligne de commande v0.4.0** publiée sans copie du dépôt ni Rust ; elle ne démarre pas de service. Si vous disposez déjà d’un serveur de modèles, suivez le [démarrage rapide de la version publiée](docs/SETUP.md#quickstart-with-a-release-binary) pour configurer votre première route réelle. [Homebrew et d’autres paquets](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) sont également disponibles.

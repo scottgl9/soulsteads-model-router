@@ -11,7 +11,7 @@ from dashboard_http import BINARY, MODEL, ROOT, fixture_backend, reserve_port
 
 
 release = sys.argv[1:] == ["--release"]
-script = (ROOT / "install.sh").read_text()
+script = (ROOT / "scripts/quickstart-demo.sh").read_text()
 
 
 def record_quickstart_call(body):

@@ -71,7 +71,7 @@ later. Use a trusted network or loopback; do not expose Router directly to the i
 ## Install Model Router
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
 This installs the published **v0.4.0 CLI**, without a checkout or Rust; it

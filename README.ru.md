@@ -87,7 +87,7 @@ Router пересылает запросы на серверы моделей, �
 ## Установить Model Router
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
 Команда устанавливает опубликованный **CLI v0.4.0** без получения копии репозитория и без Rust; она не запускает службу. Если сервер моделей уже есть, следуйте [быстрому старту опубликованной версии](docs/SETUP.md#quickstart-with-a-release-binary), чтобы настроить первый реальный маршрут. Также доступны [Homebrew и другие пакеты](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md).

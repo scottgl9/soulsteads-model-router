@@ -10,7 +10,7 @@ import time
 import unittest
 
 
-INSTALLER = Path(__file__).resolve().parents[1] / "install.sh"
+INSTALLER = Path(__file__).resolve().parents[1] / "scripts/quickstart-demo.sh"
 
 
 class QuickstartStartupTests(unittest.TestCase):
