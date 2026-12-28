@@ -2,17 +2,17 @@
 
 This source bundle contains Python packaging helpers, Rust modules compiled
 into the binary, and settings storage console assets. The vendored files are exact committed public source from
-[Platform d5090c7](https://github.com/soulsteads/soulsteads-platform/tree/d5090c7cf9cbea907939553af2f1ae9a353a8327),
+[Platform 9740105](https://github.com/soulsteads/soulsteads-platform/tree/97401055e9d67fb5f1f304e7b2b3f0b4ff388663),
 under Apache-2.0 (see the repository LICENSE and NOTICE).
 
 The exact reviewed manifest SHA-256 is
-0b205e1955f3aa28b0399ea7d33162fc9ee2e6ffd72427c57b6024f1e88ece78.
+f5ae9ce7e7c4cec17adbce8a010206bbac764ea2de7a5c73fa4044a007511dd0.
 The scripts verify the independent pin and all selected component hashes
 before using the fixed local helper filenames. Existing native artifact
 policy and qualification remain product-owned.
 
 For a reviewed pin update, use the immutable
-[Platform exporter d5090c7](https://github.com/soulsteads/soulsteads-platform/blob/d5090c7cf9cbea907939553af2f1ae9a353a8327/tooling/component_bundle.py)
+[Platform exporter 9740105](https://github.com/soulsteads/soulsteads-platform/blob/97401055e9d67fb5f1f304e7b2b3f0b4ff388663/tooling/component_bundle.py)
 from a trusted local checkout. Use the component selection from
 `scripts/verify-platform-source.sh` and a new output directory. Independently review the
 source commit, generated manifest pin and component identities. Update

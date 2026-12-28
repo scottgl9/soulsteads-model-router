@@ -12,8 +12,8 @@ import runpy
 import stat
 
 BUNDLE = Path(__file__).resolve().parents[1] / "vendor/soulsteads-platform"
-SOURCE_COMMIT = "d5090c7cf9cbea907939553af2f1ae9a353a8327"
-MANIFEST_SHA256 = "0b205e1955f3aa28b0399ea7d33162fc9ee2e6ffd72427c57b6024f1e88ece78"
+SOURCE_COMMIT = "97401055e9d67fb5f1f304e7b2b3f0b4ff388663"
+MANIFEST_SHA256 = "f5ae9ce7e7c4cec17adbce8a010206bbac764ea2de7a5c73fa4044a007511dd0"
 REPOSITORY = "https://github.com/soulsteads/soulsteads-platform"
 SOURCES = {
     "rust-private-service": "crates/platform-service/src/private_service.rs",
