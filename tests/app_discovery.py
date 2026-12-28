@@ -22,6 +22,9 @@ with tempfile.TemporaryDirectory(prefix='router-app-',dir='/tmp') as d:
   assert run('--port',str(other),'--open-setup',str(launcher)).returncode!=0
   preference=home/'.config/soulsteads/desktop/router.port';preference.parent.mkdir(parents=True);preference.write_text(str(other)+'\n')
   result=run();assert result.returncode==0 and result.stdout.splitlines()==['--port',str(other)]
+  assert run('--open-setup',str(launcher)).returncode!=0
+  preference.write_text(str(f.DASHBOARD_PORT));assert run().stdout.splitlines()==['--port',str(f.DASHBOARD_PORT),'--open-setup',str(launcher)]
+  preference.write_text(str(other))
   result=run('--port',str(f.DASHBOARD_PORT));assert result.returncode==0 and result.stdout.splitlines()==['--port',str(f.DASHBOARD_PORT),'--open-setup',str(launcher)]
   preference.write_text('invalid');assert run().returncode!=0
   assert run('--port',str(f.DASHBOARD_PORT)).returncode==0
