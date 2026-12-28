@@ -956,7 +956,7 @@ def run_browser(binary, parent, port):
 
     def browser(phase, payload):
         subprocess.run(["node", str(driver), ORIGIN, phase], input=json.dumps(payload),
-                       text=True, env=env, cwd=parent, check=True, timeout=40)
+                       text=True, env=env, cwd=parent, check=True, timeout=75)
 
     key = (state / "client.key").read_text().strip()
     with start(binary, state):

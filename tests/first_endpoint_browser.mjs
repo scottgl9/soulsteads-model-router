@@ -68,6 +68,8 @@ try {
       cloudRequests.push(route.request().postDataJSON());
       if (route.request().url() === discovery) return route.fulfill({ json: { live: true, healthy: true,
         models: [{ id: cloudModel, context_limit: 8192 }, { id: "gpt-4o-mini", context_limit: 8192 }] } });
+      // A valid save may need more than 20 seconds of sequential checks.
+      await new Promise(resolve => setTimeout(resolve, 21000));
       return route.fulfill({ status: 400, json: { error: "Synthetic save refusal" } });
     });
     await button("Check live models").click();
@@ -92,7 +94,7 @@ try {
     assert.equal(await consent.isChecked(), false);
     await consent.check();
     await button("Save endpoint").click();
-    await status.getByText("Synthetic save refusal", { exact: true }).waitFor();
+    await status.getByText("Synthetic save refusal", { exact: true }).waitFor({ timeout: 27000 });
     assert.equal(cloudRequests.length, 3);
     assert.deepEqual(cloudRequests[2], { alias: "gpt-4-1-mini", provider: "openai", base_url: "https://api.openai.com/v1",
       api_key: fixtureKey("changed"), model: cloudModel, context_limit: 8192, lanes: 4,

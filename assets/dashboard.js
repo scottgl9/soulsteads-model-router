@@ -2093,8 +2093,9 @@
 
     function request(method, body, suffix = "") {
       return fetch(path + suffix, { ...options, method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-        // Optional capability tests have a longer deadline than a save check.
-        signal: AbortSignal.timeout(body.probe ? 135000 : 20000) });
+        // A save may run health and catalog checks followed by three sequential
+        // 12-second capability checks. Allow time for those and the config write.
+        signal: AbortSignal.timeout(body.probe ? 135000 : suffix === "" && method === "POST" ? 60000 : 20000) });
     }
     function renderAutoHealth() {
       const live = payload?.active_auto;
