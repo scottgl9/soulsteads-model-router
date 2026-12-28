@@ -210,6 +210,21 @@ try {
     const autoContext = panel.getByLabel("Auto context limit (tokens)");
     const savedContext = await autoContext.inputValue();
     await autoContext.fill("4096");
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({width, height: 800});
+      let prompt = "";
+      page.once("dialog", async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
+      await button("Refresh endpoints").click();
+      assert.match(prompt, /discard unsaved/i, "refresh should not discard an auto draft without asking");
+      assert.equal(await autoContext.inputValue(), "4096");
+    }
+    await page.setViewportSize({width:390, height:740});
+    page.once("dialog", dialog => dialog.accept());
+    const refreshed = page.waitForResponse(response => response.url() === path && response.request().method() === "GET");
+    await button("Refresh endpoints").click();
+    await refreshed;
+    await page.waitForFunction(value => document.getElementById("first-endpoint-auto-context").value === value, savedContext);
+    await autoContext.fill("4096");
     await page.route(dashboardStatus, async route => {
       const response = await route.fetch();
       const data = await response.json();
@@ -241,6 +256,19 @@ try {
     await panel.locator("#first-endpoint-vela-result").getByText(/Writing .*confidence/).waitFor();
     await panel.getByLabel("Allow Vela to classify auto requests").check();
     await panel.getByLabel("Writing preference", { exact: true }).selectOption(endpoint.alias);
+    let crossPrompt = "";
+    page.once("dialog", async dialog => { crossPrompt = dialog.message(); await dialog.dismiss(); });
+    await panel.getByRole("button", { name: "Save auto settings" }).click();
+    assert.match(crossPrompt, /discard unsaved/i, "saving auto must not erase an unsaved Vela preference");
+    assert.ok(await panel.getByLabel("Allow Vela to classify auto requests").isChecked());
+    assert.equal(await panel.getByLabel("Writing preference", { exact: true }).inputValue(), endpoint.alias);
+    await autoContext.fill("4096");
+    crossPrompt = "";
+    page.once("dialog", async dialog => { crossPrompt = dialog.message(); await dialog.dismiss(); });
+    await panel.getByRole("button", { name: "Save Vela settings" }).click();
+    assert.match(crossPrompt, /discard unsaved/i, "saving Vela must not erase an unsaved auto setting");
+    assert.equal(await autoContext.inputValue(), "4096");
+    await autoContext.fill(savedContext);
     await panel.getByRole("button", { name: "Save Vela settings" }).click();
     await panel.locator("#first-endpoint-vela-status").getByText(/Restart Router/).waitFor();
     await panel.getByLabel("Allow Vela to classify auto requests").uncheck();

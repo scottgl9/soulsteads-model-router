@@ -1998,6 +1998,17 @@
     const steps = [...panel.querySelectorAll("[data-endpoint-step]")];
     const laneDraft = { local: "1", openai: "4" };
     const openai = () => provider.value === "openai";
+    let savedAuto = null, savedVela = null;
+    const autoDraft = () => JSON.stringify([autoEnabled.checked, autoEnabled.checked ? autoContext.value : null]);
+    const velaDraft = () => JSON.stringify(velaEnabled.checked
+      ? [true, velaPort.value, ...Object.values(velaTargets).map(select => select.value)] : [false]);
+    const autoDirty = () => savedAuto !== null && autoDraft() !== savedAuto;
+    const velaDirty = () => savedVela !== null && velaDraft() !== savedVela;
+    const discardDrafts = (auto = true, vela = true) => !(auto && autoDirty() || vela && velaDirty())
+      || window.confirm("Discard unsaved automatic routing or Vela settings?");
+    window.addEventListener("beforeunload", event => {
+      if (autoDirty() || velaDirty()) { event.preventDefault(); event.returnValue = ""; }
+    });
 
     function syncControls() {
       fields.disabled = !snapshot?.can_save || needsReview || phase === "write" || phase === "read";
@@ -2164,11 +2175,13 @@
         row.append(detail, remove); list.append(row);
       }
       if (result.can_save && !result.endpoints.length) list.append(element("p", "No saved endpoints yet.", "empty"));
+      savedAuto = autoDraft(); savedVela = velaDraft();
       return result;
     }
 
     async function reloadEndpoints() {
       if (phase !== null) return;
+      if (!discardDrafts()) return;
       phase = "read"; syncControls();
       message.textContent = "Checking saved endpoints…";
       try {
@@ -2252,6 +2265,7 @@
     }
 
     async function mutate(method, endpoint) {
+      if (!discardDrafts()) return;
       const adding = method === "POST";
       const label = adding ? "save" : "removal";
       if (adding) billedCheck.checked = false;
@@ -2326,6 +2340,7 @@
     autoForm.addEventListener("submit", async event => {
       event.preventDefault();
       if (autoFields.disabled || !snapshot?.auto || !autoForm.reportValidity()) return;
+      if (!discardDrafts(false, true)) return;
       const settings = { enabled: autoEnabled.checked, revision: snapshot.auto.revision,
         context_limit: autoEnabled.checked ? Number(autoContext.value) : null };
       phase = "write"; syncControls();
@@ -2350,6 +2365,7 @@
     velaForm.addEventListener("submit", async event => {
       event.preventDefault();
       if (velaFields.disabled || velaSave.disabled || !velaForm.reportValidity()) return;
+      if (!discardDrafts(true, false)) return;
       const settings = velaEnabled.checked ? { port: velaPort.valueAsNumber } : null;
       if (settings) {
         for (const [topic, select] of Object.entries(velaTargets)) {
