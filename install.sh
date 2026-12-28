@@ -130,7 +130,7 @@ binary = str(Path(binary).resolve())
 subprocess.run([binary, "--check-config", str(policy)], cwd=state, check=True, timeout=15)
 base = f"http://127.0.0.1:{args.port}/v1"
 body = json.dumps({"model": "local-chat", "messages": [
-    {"role": "user", "content": "Reply with one short greeting."}], "max_tokens": 128,
+    {"role": "user", "content": "Say hello."}], "max_tokens": 128,
 }).encode()
 rejections = deque(maxlen=32)
 log_changed = Condition()

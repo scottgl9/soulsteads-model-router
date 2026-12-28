@@ -15,7 +15,7 @@ script = (ROOT / "install.sh").read_text()
 
 
 def record_quickstart_call(body):
-    if any(message.get("content") == "Reply with one short greeting."
+    if any(message.get("content") == "Say hello."
            for message in body.get("messages", [])):
         quickstart_calls.append(body["max_tokens"])
 
@@ -26,7 +26,7 @@ with fixture_backend(complete_chat=True, on_chat=record_quickstart_call) as back
     command = [
         "bash", "-s", "--", *(["--download"] if release else ["--binary", str(BINARY)]),
         "--upstream", f"http://127.0.0.1:{backend}/v1", "--model", MODEL,
-        "--context", "4096", "--state", str(state), "--port", str(reserve_port()), "--check",
+        "--context", "256", "--state", str(state), "--port", str(reserve_port()), "--check",
     ]
     first = subprocess.run(command, input=script, capture_output=True, text=True, timeout=240)
     elapsed = time.monotonic() - start
