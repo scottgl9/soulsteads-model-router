@@ -72,7 +72,7 @@ pub(super) async fn handle(
     let Some(slot) = &console.routing_review else {
         return problem(StatusCode::FORBIDDEN, "Routing reload is disabled.");
     };
-    let Some(session) = cookie_digest(&headers)
+    let Some(session) = cookie_digest(&headers, &console.cookie_name(&headers).0)
         .filter(|_| console.signed_in(&headers) && !headers.contains_key(header::AUTHORIZATION))
     else {
         return problem(

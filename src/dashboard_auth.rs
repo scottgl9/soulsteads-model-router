@@ -32,7 +32,7 @@ use std::{
 use tokio::{net::TcpListener, sync::Semaphore};
 
 const COOKIE: &str = "soulsteads_router_dashboard";
-const COOKIE_SCOPE: &str = "; Path=/dashboard; Secure; HttpOnly; SameSite=Strict";
+const COOKIE_SCOPE: &str = "; Path=/dashboard; HttpOnly; SameSite=Strict";
 const SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const SESSION_LIMIT: usize = 32;
 const ATTEMPT_INTERVAL: Duration = Duration::from_millis(400);
@@ -47,6 +47,7 @@ struct Console {
     routing_review: Option<Mutex<Option<reload::Review>>>,
     storage_reviews: crate::config_reviews::Reviews<[u8; 32], storage::Review>,
     storage_worker: Semaphore,
+    direct_cookie: bool,
     first_endpoint: bool,
     local_registration: Option<crate::local_registration::Registration>,
     endpoint_checks: Semaphore,
@@ -72,8 +73,35 @@ impl Console {
             .and_then(|(_, p)| p.parse().ok())
             .unwrap_or(0)
     }
+    fn cookie_name(&self, headers: &HeaderMap) -> (String, bool) {
+        let forwarded = headers.keys().any(|name| {
+            let name = name.as_str();
+            name.starts_with("x-forwarded-")
+                || matches!(
+                    name,
+                    "forwarded"
+                        | "via"
+                        | "x-real-ip"
+                        | "x-original-url"
+                        | "x-rewrite-url"
+                        | "x-original-host"
+                )
+        });
+        let mut agents = headers.get_all(header::USER_AGENT).iter();
+        let agent = agents.next().and_then(|v| v.to_str().ok());
+        let unique = agents.next().is_none();
+        let local = self.direct_cookie && !forwarded && unique;
+        if let Some(name) = agent
+            .filter(|_| local)
+            .and_then(|ua| crate::loopback_cookie::webkit_name("router", &self.origin, ua))
+        {
+            return (name, false);
+        }
+        (COOKIE.to_owned(), true)
+    }
+
     fn signed_in(&self, headers: &HeaderMap) -> bool {
-        let Some(key) = cookie_digest(headers) else {
+        let Some(key) = cookie_digest(headers, &self.cookie_name(headers).0) else {
             return false;
         };
         self.sessions.lock().is_ok_and(|sessions| {
@@ -87,7 +115,8 @@ impl Console {
         let token = random_token().map_err(|_| ())?;
         let mut sessions = self.sessions.lock().map_err(|_| ())?;
         let now = Instant::now();
-        let previous = cookie_digest(headers);
+        let (name, secure) = self.cookie_name(headers);
+        let previous = cookie_digest(headers, &name);
         sessions.retain(|key, deadline| {
             let keep = Some(*key) != previous && *deadline > now;
             if !keep {
@@ -106,14 +135,15 @@ impl Console {
         }
         sessions.insert(digest(&token), now + SESSION_TTL);
         HeaderValue::from_str(&format!(
-            "{COOKIE}={token}{COOKIE_SCOPE}; Max-Age={}",
+            "{name}={token}{COOKIE_SCOPE}{}; Max-Age={}",
+            if secure { "; Secure" } else { "" },
             SESSION_TTL.as_secs()
         ))
         .map_err(|_| ())
     }
 }
 
-fn cookie_digest(headers: &HeaderMap) -> Option<[u8; 32]> {
+fn cookie_digest(headers: &HeaderMap, cookie_name: &str) -> Option<[u8; 32]> {
     let mut value = None;
     for part in headers
         .get_all(header::COOKIE)
@@ -122,7 +152,7 @@ fn cookie_digest(headers: &HeaderMap) -> Option<[u8; 32]> {
         .flat_map(|h| h.split(';'))
     {
         if let Some((name, token)) = part.trim().split_once('=') {
-            if name == COOKIE {
+            if name == cookie_name {
                 if value.is_some()
                     || token.len() != 43
                     || !token
@@ -355,7 +385,8 @@ async fn setup(
 }
 
 async fn logout(State(console): State<Shared>, headers: HeaderMap) -> Response {
-    if let Some(key) = cookie_digest(&headers) {
+    let (name, secure) = console.cookie_name(&headers);
+    if let Some(key) = cookie_digest(&headers, &name) {
         let Ok(mut sessions) = console.sessions.lock() else {
             return unavailable();
         };
@@ -363,8 +394,11 @@ async fn logout(State(console): State<Shared>, headers: HeaderMap) -> Response {
         drop(sessions);
         storage::forget(&console, key);
     }
-    let cookie = HeaderValue::from_str(&format!("{COOKIE}={COOKIE_SCOPE}; Max-Age=0"))
-        .expect("fixed cookie format");
+    let cookie = HeaderValue::from_str(&format!(
+        "{name}={COOKIE_SCOPE}{}; Max-Age=0",
+        if secure { "; Secure" } else { "" }
+    ))
+    .expect("fixed cookie format");
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
 }
 
@@ -527,7 +561,7 @@ fn launch_directory(dir: &std::path::Path) -> io::Result<()> {
 
 fn setup_session(console: &Console, headers: &HeaderMap) -> Option<[u8; 32]> {
     (!headers.contains_key(header::AUTHORIZATION) && console.signed_in(headers))
-        .then(|| cookie_digest(headers))
+        .then(|| cookie_digest(headers, &console.cookie_name(headers).0))
         .flatten()
 }
 
@@ -1260,6 +1294,7 @@ pub(super) async fn from_env(
             io::Error::other("dashboard state requires a dedicated absolute directory").into(),
         );
     }
+    let direct_cookie = env::var_os("SOULSTEADS_ROUTER_DASHBOARD_ORIGIN").is_none();
     let (authority, origin) = console_origin(port)?;
     let mode = match env::var("SOULSTEADS_ROUTER_DASHBOARD_AUTH").as_deref() {
         Ok("key") => AuthMode::Key,
@@ -1319,6 +1354,7 @@ pub(super) async fn from_env(
         routing_review,
         storage_reviews: Default::default(),
         storage_worker: Semaphore::new(1),
+        direct_cookie,
         first_endpoint,
         local_registration,
         endpoint_checks: Semaphore::new(ENDPOINT_CHECK_LIMIT),

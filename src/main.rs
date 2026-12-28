@@ -50,6 +50,9 @@ mod copilot_auth;
 mod dashboard;
 mod dashboard_accounts;
 #[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/loopback_cookie.rs"]
+mod loopback_cookie;
+#[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/local_registration.rs"]
 mod local_registration;
 mod dashboard_auth;

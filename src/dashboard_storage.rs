@@ -18,7 +18,7 @@ pub(super) struct Ticket {
 }
 
 fn session(console: &Console, headers: &HeaderMap) -> Option<[u8; 32]> {
-    cookie_digest(headers)
+    cookie_digest(headers, &console.cookie_name(headers).0)
         .filter(|_| console.signed_in(headers) && !headers.contains_key(header::AUTHORIZATION))
 }
 
