@@ -49,6 +49,9 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
 printf '%s  %s\n' '63f909549c59d375affb37ab40a3cf3dc72198af565256afda91589af4079866' 'vendor/soulsteads-build.sha256' | shasum -a 256 -c -
 (cd vendor && shasum -a 256 -c soulsteads-build.sha256)
 
-# Generated root installer, independently pinned to reviewed public Platform
-# 147755eab640fb8271acab05cb8f6dd97f81062c (not the runtime gitlink).
-printf '%s  %s\n' 'bb9d2c3ebe82322d28b9b28b4504ee812731fd8cc12414d225a36e30265566fb' 'install.sh' | shasum -a 256 -c -
+# Generated root installer wrapper, independently pinned to public Platform
+# 09b3be7a08c2f7624a92e8a3aad141b46aefbeaf (upgrade helper, not the runtime gitlink).
+# Reproduce inner: generate_dynamic.py router --with-release-hooks
+# Generated body SHA-256: 79d3a710f155932087e0e5d08a928221c003c46d9acc71e86d70dca489a23893
+# Shared linux-user-service-upgrade.sh SHA-256: 7729c2664efd1891200999d734007ef4c2457c46568c4473cd918643931be46d
+printf '%s  %s\n' '36fe13436279b063c115e48dc503d2fa9b0a0ac9862bd3f1f89b8f704ba4a14f' 'install.sh' | shasum -a 256 -c -

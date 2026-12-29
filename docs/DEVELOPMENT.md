@@ -170,14 +170,15 @@ to make a walkthrough appear easier.
 
 ## GitHub release builds
 
-The release-preparation pull request and the matching main push build native
-archives on Intel and ARM Linux and macOS. The two Linux jobs also build Debian
-packages. An explicit manual run on main requires the exact main commit SHA.
-Each build tests the extracted tarball and the packaged CLI version and
-retains its payload with a platform checksum.
+Automatic release-preparation pull requests and matching main pushes build
+Intel and ARM Linux archives and Debian packages for review. macOS builds run
+only on explicit manual dispatch. For release staging, dispatch the release
+workflow on main with the exact commit SHA; this builds all four platforms.
+Each build tests the extracted tarball and packaged CLI version and retains
+its payload with a platform checksum.
 
-After the exact main build, collect the four platform artifacts from that
-single first-attempt run. Verify each platform checksum before staging the
+After the exact manual main build, collect the four platform artifacts from
+that single first-attempt run. Verify each platform checksum before staging the
 six payloads in one clean directory. From the repository root at that exact
 commit, use Python 3.11 or newer to derive the tag from the package version
 and create the manifest.
