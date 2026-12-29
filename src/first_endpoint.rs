@@ -29,7 +29,7 @@ const SETUP_USAGE: &str = "Usage:
   soulsteads-router setup init [DIR] [--port PORT]
   soulsteads-router setup discover BASE_URL
   soulsteads-router setup connect BASE_URL [--directory DIR] [--model MODEL]
-      [--alias ALIAS] [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools] [--append]
+      [--alias ALIAS] [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools] [--append | --replace]
   soulsteads-router setup auto BASE_URL [BASE_URL ...] [--directory DIR]
       [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools]
   soulsteads-router setup auto [DIR] [--context TOKENS | --disable]
@@ -1073,6 +1073,30 @@ pub(super) fn save(config: &Path, endpoint: &FirstEndpoint) -> io::Result<()> {
     save_with_local_proof(config, endpoint, true)
 }
 
+/// Replace a verified local endpoint while preserving the client alias.
+pub(super) fn replace_local(
+    config: &Path,
+    endpoint: &FirstEndpoint,
+    expected_revision: &str,
+) -> io::Result<()> {
+    validate_for_save(endpoint)?;
+    if endpoint.provider != "local" || endpoint.enable_auto || endpoint.api_key.is_some() {
+        return Err(invalid(
+            "Replace an existing local endpoint without changing auto settings.",
+        ));
+    }
+    write_managed(config, Some(expected_revision), |_, managed| {
+        let saved = managed
+            .endpoints
+            .iter_mut()
+            .find(|saved| saved.alias == endpoint.alias && saved.provider == "local")
+            .ok_or_else(conflict)?;
+        *saved = endpoint.clone();
+        saved.local_chat_verified = true;
+        Ok(None)
+    })
+}
+
 fn save_with_local_proof(
     config: &Path,
     endpoint: &FirstEndpoint,
@@ -1441,6 +1465,7 @@ struct SetupOptions<'a> {
     stream: bool,
     tools: bool,
     append: bool,
+    replace: bool,
     disable: bool,
 }
 
@@ -1449,7 +1474,10 @@ fn setup_options(args: &[String]) -> io::Result<SetupOptions<'_>> {
     let mut flags = HashSet::new();
     let mut args = args.iter().map(String::as_str);
     while let Some(flag) = args.next() {
-        if matches!(flag, "--stream" | "--tools" | "--append" | "--disable") {
+        if matches!(
+            flag,
+            "--stream" | "--tools" | "--append" | "--replace" | "--disable"
+        ) {
             if !flags.insert(flag) {
                 return Err(invalid(SETUP_USAGE));
             }
@@ -1498,6 +1526,7 @@ fn setup_options(args: &[String]) -> io::Result<SetupOptions<'_>> {
         stream: flags.contains("--stream"),
         tools: flags.contains("--tools"),
         append: flags.contains("--append"),
+        replace: flags.contains("--replace"),
         disable: flags.contains("--disable"),
     })
 }
@@ -1618,28 +1647,38 @@ fn print_start(path: &Path, port: u16, alias: &str) {
 
 async fn connect_local(base_url: &str, args: &[String]) -> io::Result<()> {
     let options = setup_options(args)?;
-    if options.disable || (options.append && options.port.is_some()) {
+    let existing = options.append || options.replace;
+    if options.disable
+        || (existing && options.port.is_some())
+        || (options.append && options.replace)
+    {
         return Err(invalid(SETUP_USAGE));
     }
     let path = selected_path(options.directory)?;
     let alias = options.alias.unwrap_or("local-chat").to_owned();
     let config = path.join("config.yaml");
-    let port = if options.append {
+    let (port, expected_revision) = if existing {
         let (dir_path, dir) = config_directory(&config)?;
-        let managed = parse_managed(&dir_path, &snapshot(&dir, CONFIG, 65536)?.0)?;
-        if managed
+        let before = snapshot(&dir, CONFIG, 65536)?.0;
+        let managed = parse_managed(&dir_path, &before)?;
+        let saved = managed
             .endpoints
             .iter()
-            .any(|endpoint| endpoint.alias == alias)
-            || (managed.auto_context.is_some() && alias == "auto")
-        {
+            .find(|endpoint| endpoint.alias == alias);
+        if options.replace {
+            if !saved.is_some_and(|endpoint| endpoint.provider == "local") {
+                return Err(invalid(
+                    "Choose an existing managed local alias to replace.",
+                ));
+            }
+        } else if saved.is_some() || (managed.auto_context.is_some() && alias == "auto") {
             return Err(invalid("Choose an alias that is not already in use."));
         }
-        managed.port
+        (managed.port, revision(&before))
     } else {
         let port = options.port.unwrap_or(ROUTER_PORT);
         check_fresh_path(&path, port)?;
-        port
+        (port, String::new())
     };
     let client = discovery_client(Duration::from_secs(5)).map_err(io::Error::other)?;
     let endpoint = verified_endpoint(
@@ -1653,8 +1692,12 @@ async fn connect_local(base_url: &str, args: &[String]) -> io::Result<()> {
     .await?;
     println!("Verified text chat: {}", endpoint.model);
     println!("Context limit: {} tokens", endpoint.context_limit);
-    if options.append {
-        save(&config, &endpoint)?;
+    if existing {
+        if options.replace {
+            replace_local(&config, &endpoint, &expected_revision)?;
+        } else {
+            save(&config, &endpoint)?;
+        }
         println!(
             "Saved {}. Restart Router to apply the change.",
             endpoint.alias
@@ -1671,7 +1714,7 @@ async fn setup_auto(args: &[String]) -> io::Result<()> {
     let urls = args.iter().take_while(|arg| !arg.starts_with("--")).count();
     let (targets, flags) = args.split_at(urls);
     let options = setup_options(flags)?;
-    if options.alias.is_some() || options.model.is_some() || options.append {
+    if options.alias.is_some() || options.model.is_some() || options.append || options.replace {
         return Err(invalid(SETUP_USAGE));
     }
     if targets.first().is_some_and(|target| target.contains("://")) {
@@ -1854,6 +1897,49 @@ mod openai_endpoint_tests {
 
     fn fixture_key(label: &str) -> String {
         format!("sk-fixture-{label}-placeholder")
+    }
+
+    #[test]
+    fn local_replacement_preserves_alias_key_and_rejects_a_stale_revision() {
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let state = root.path().join("router");
+        init(&state).unwrap();
+        let config = state.join("config.yaml");
+        let key = fs::read(state.join("client.key")).unwrap();
+        let mut endpoint = FirstEndpoint {
+            alias: "local-chat".into(),
+            provider: "local".into(),
+            base_url: "http://127.0.0.1:8000/v1".into(),
+            model: "first".into(),
+            context_limit: 8192,
+            lanes: 2,
+            streaming: true,
+            tools: true,
+            enable_auto: false,
+            api_key: None,
+            allow_billed_chat_check: false,
+            local_chat_verified: false,
+        };
+        save(&config, &endpoint).unwrap();
+        let expected = revision(&fs::read(&config).unwrap());
+        endpoint.base_url = "http://127.0.0.1:8001/v1".into();
+        endpoint.model = "second".into();
+        replace_local(&config, &endpoint, &expected).unwrap();
+        let updated = fs::read(&config).unwrap();
+        endpoint.model = "third".into();
+        assert_eq!(
+            replace_local(&config, &endpoint, &expected)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&config).unwrap(), updated);
+        assert_eq!(fs::read(state.join("client.key")).unwrap(), key);
+        let endpoints = list(&config).unwrap();
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].alias, "local-chat");
+        assert_eq!(endpoints[0].model, "second");
     }
 
     #[test]

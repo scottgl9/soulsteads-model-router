@@ -90,6 +90,21 @@ soulsteads-router setup connect http://127.0.0.1:8001 --model SECOND_MODEL --str
 soulsteads-router setup auto
 ```
 
+To change a saved local endpoint, use **Model endpoints → Edit** beside its
+alias. Enter the endpoint details, check live models and save the changes.
+Keep the same alias so existing clients continue to use it.
+
+From the terminal, use `--replace` with the alias you want to keep. Supply the
+desired context limit, capabilities and concurrency for the replacement.
+
+```bash
+soulsteads-router setup connect http://127.0.0.1:8001 --model NEW_MODEL \
+  --context 8192 --stream --tools --lanes 1 --replace --alias local-chat
+```
+
+After either change, restart Router to serve the updated model. Router
+verifies the proposed endpoint before replacing the saved route.
+
 An existing managed config can stage auto with `setup auto DIR`. To
 withdraw the auto alias, run `setup auto DIR --disable`. Restart after
 either change. Existing endpoint aliases and the setup key remain usable.

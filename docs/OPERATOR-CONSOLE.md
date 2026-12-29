@@ -8,6 +8,15 @@ Use the console to inspect routes, draft configuration changes and sign in as an
 
 The operator console listens on loopback, separately from the inference API. Running it is optional. Set `SOULSTEADS_ROUTER_DASHBOARD_PORT` and `SOULSTEADS_ROUTER_DASHBOARD_STATE_DIR` together. Choose a **nonexistent** state directory under a trusted, writable parent for first run. The service creates the private directory and a one-time `setup-code` file; it does not initialize an existing empty directory. If initialized state is damaged, restore it from backup rather than trying to reinitialize it. On a fresh eligible local first-endpoint setup, open the private `open-setup.html` file in that state directory on the Router host to create a username and password. The launcher is one-use and expires after 15 minutes. Use the private `setup-code` if it expires or if you prefer manual enrollment. For user-service installations, `service install --user --dashboard --require-setup-code` retains code-only enrollment; foreground deployments can set `SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE=1`. Existing dashboards, key-only, managed and remote paths remain unchanged.
 
+For an empty managed first-endpoint configuration, a deployment may set
+`SOULSTEADS_ROUTER_FIRST_ALIAS=local-chat` to suggest that alias when a local
+model is selected. It is only a suggestion: the operator can edit it before
+saving. Existing configurations, cloud models and manually edited aliases keep
+their normal behavior. The optional value must be a lowercase alias of 1–58
+letters, digits, hyphens or underscores, starting with a letter or digit;
+`auto` is reserved. An invalid value is rejected when first-endpoint setup is
+enabled for an empty configuration; it is not used for an existing one.
+
 To open the optional Linux native desktop client, run `soulsteads-router app`. The app uses an explicit `--port PORT` first, then `~/.soulsteads/router/desktop.port`, then the installed dashboard configuration. It automatically opens a pending private launcher only when it matches that port; `--open-setup /absolute/path/open-setup.html` selects one explicitly. The desktop client must be installed separately.
 
 For an installed user service, use `soulsteads-router service status` (or `status --json`), `start`, `stop`, `restart`, `enable`, or `disable`. `service uninstall --yes` removes the user service definition and retains Router configuration and data. These controls do not manage system-scope units.
@@ -56,6 +65,18 @@ ticket. Only the configured Manager origin can redeem it for the normal
 Router session cookie. No key or ticket goes in a URL. Signing out of Router
 ends its session; locking Manager's Vault prevents new launches and does not
 sign out an existing Router session.
+
+
+### Change the operator sign-in
+
+Open **Account settings** and enter the current password, the username you
+want to use, and the new password twice. Saving ends every browser session.
+Existing operator keys and inference credentials remain usable.
+
+For a stopped dashboard, use `dashboard change-owner-stdin STATE_DIR` with a
+private pipe containing a JSON object with the string fields `current_password`,
+`username`, `password` and `confirmation`. `STATE_DIR` is the configured dashboard
+state directory. Restart Router and sign in with the updated credentials.
 
 
 ## Find the backend behind a model alias

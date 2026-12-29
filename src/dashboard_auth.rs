@@ -1,7 +1,7 @@
 //! Loopback-only operator UI. Sessions do not authorize the inference listener.
 use super::{
     AppState, config, dashboard,
-    dashboard_accounts::{Accounts, LoginError, digest, random_token},
+    dashboard_accounts::{Accounts, LoginError, PasswordChange, digest, random_token},
     first_endpoint::{
         check_endpoint_chat, check_endpoint_stream, complete_probe_stream, discovery_client,
         endpoint_models, local_endpoint_ready, normalize_local_url, points_to_loopback_port,
@@ -49,6 +49,7 @@ struct Console {
     storage_worker: Semaphore,
     direct_cookie: bool,
     first_endpoint: bool,
+    first_alias: Option<String>,
     local_registration: Option<crate::local_registration::Registration>,
     endpoint_checks: Semaphore,
     manager_origin: Option<String>,
@@ -291,25 +292,10 @@ async fn authenticate(
             "Password authentication is disabled.",
         );
     }
-    let limited = || {
-        problem(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Wait a moment and try again.",
-        )
+    let permit = match auth_attempt(&console) {
+        Ok(permit) => permit,
+        Err(error) => return error,
     };
-    let Ok(permit) = console.auth_worker.clone().try_acquire_owned() else {
-        return limited();
-    };
-    {
-        let Ok(mut next) = console.next_attempt.lock() else {
-            return unavailable();
-        };
-        let now = Instant::now();
-        if *next > now {
-            return limited();
-        }
-        *next = now + ATTEMPT_INTERVAL;
-    }
     let worker = console.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -333,14 +319,14 @@ async fn authenticate(
                 Ok(())
             }
             None => accounts.login(&username, &password),
-        }
+        }?;
+        worker
+            .new_session(&headers)
+            .map_err(|_| LoginError::Internal)
     })
     .await;
     match result {
-        Ok(Ok(())) => match console.new_session(&headers) {
-            Ok(cookie) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response(),
-            Err(()) => unavailable(),
-        },
+        Ok(Ok(cookie)) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response(),
         Ok(Err(LoginError::Invalid)) => problem(
             StatusCode::UNAUTHORIZED,
             "Check your sign-in or setup details and try again.",
@@ -392,6 +378,78 @@ async fn logout(State(console): State<Shared>, headers: HeaderMap) -> Response {
     ))
     .expect("fixed cookie format");
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+}
+
+async fn account_settings(State(console): State<Shared>, headers: HeaderMap) -> Response {
+    if setup_session(&console, &headers).is_none() {
+        return problem(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to view account settings.",
+        );
+    }
+    if !console.mode.password() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let Some(username) = console
+        .accounts
+        .lock()
+        .ok()
+        .and_then(|account| account.password_username().ok())
+    else {
+        return unavailable();
+    };
+    Json(serde_json::json!({"username": username})).into_response()
+}
+
+async fn change_owner(
+    State(console): State<Shared>,
+    headers: HeaderMap,
+    Json(change): Json<PasswordChange>,
+) -> Response {
+    if !console.mode.password() {
+        return problem(
+            StatusCode::FORBIDDEN,
+            "Password authentication is disabled.",
+        );
+    }
+    let Some(session) = setup_session(&console, &headers) else {
+        return problem(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to change your credentials.",
+        );
+    };
+    let permit = match auth_attempt(&console) {
+        Ok(permit) => permit,
+        Err(error) => return error,
+    };
+    let worker = console.clone();
+    let changed = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let accounts = worker.accounts.lock().map_err(|_| LoginError::Internal)?;
+        let mut sessions = worker.sessions.lock().map_err(|_| LoginError::Internal)?;
+        if !sessions
+            .get(&session)
+            .is_some_and(|deadline| *deadline > Instant::now())
+        {
+            return Err(LoginError::Invalid);
+        }
+        accounts.change_password(&change)?;
+        let old: Vec<_> = sessions.drain().map(|(key, _)| key).collect();
+        drop(sessions);
+        for key in old {
+            storage::forget(&worker, key);
+        }
+        Ok(())
+    })
+    .await;
+    match changed {
+        Ok(Ok(())) => logout(State(console), headers).await,
+        Ok(Err(LoginError::Invalid)) => problem(
+            StatusCode::UNAUTHORIZED,
+            "Review the current password, new username, and new password.",
+        ),
+        _ => unavailable(),
+    }
 }
 
 async fn router_status(State(console): State<Shared>, headers: HeaderMap) -> Response {
@@ -607,16 +665,24 @@ async fn first_endpoint_status(State(console): State<Shared>, headers: HeaderMap
     let runtime = console.app.current();
     let client_base_url = format!("http://127.0.0.1:{}/v1", runtime.policy.config.port);
     let active_auto = active_setup_auto(&runtime);
+    let active_config_empty =
+        runtime.policy.config.routes.is_empty() && runtime.policy.config.aliases.is_empty();
     match tokio::task::spawn_blocking(move || {
         crate::first_endpoint::setup_status(&path, &runtime.policy)
     })
     .await
     {
-        Ok(Ok((endpoints, pending_restart, auto))) => Json(
-            json!({"can_save": true, "endpoints": endpoints, "pending_restart": pending_restart,
-                   "client_base_url": client_base_url, "auto": auto, "active_auto": active_auto}),
-        )
-        .into_response(),
+        Ok(Ok((endpoints, pending_restart, auto))) => {
+            let first_alias = (active_config_empty && endpoints.is_empty())
+                .then_some(console.first_alias.as_deref())
+                .flatten();
+            Json(
+                json!({"can_save": true, "endpoints": endpoints, "pending_restart": pending_restart,
+                   "client_base_url": client_base_url, "auto": auto, "active_auto": active_auto,
+                   "first_alias": first_alias}),
+            )
+            .into_response()
+        }
         _ => Json(json!({"can_save": false, "endpoints": []})).into_response(),
     }
 }
@@ -842,6 +908,7 @@ async fn preview_setup_vela(
 
 async fn save_first_endpoint(
     State(console): State<Shared>,
+    method: Method,
     headers: HeaderMap,
     Json(mut endpoint): Json<crate::first_endpoint::FirstEndpoint>,
 ) -> Response {
@@ -850,6 +917,28 @@ async fn save_first_endpoint(
     }
     let Some(session) = setup_session(&console, &headers) else {
         return problem(StatusCode::UNAUTHORIZED, "Sign in to set up an endpoint.");
+    };
+    let expected_revision = if method == Method::PUT {
+        let Some(revision) = headers
+            .get(header::IF_MATCH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix('"'))
+            .and_then(|value| value.strip_suffix('"'))
+            .filter(|value| {
+                value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        else {
+            return problem(
+                StatusCode::PRECONDITION_REQUIRED,
+                "Refresh endpoints before editing.",
+            );
+        };
+        if endpoint.provider != "local" || endpoint.enable_auto {
+            return invalid_endpoint_fields();
+        }
+        Some(revision.to_owned())
+    } else {
+        None
     };
     if endpoint.provider == "local" {
         let Some(base_url) = local_setup_url(&console, &endpoint.base_url) else {
@@ -938,10 +1027,15 @@ async fn save_first_endpoint(
                 "Expired session",
             ));
         }
-        crate::first_endpoint::save(&console.app.path, &endpoint)
+        if let Some(revision) = expected_revision {
+            crate::first_endpoint::replace_local(&console.app.path, &endpoint, &revision)
+        } else {
+            crate::first_endpoint::save(&console.app.path, &endpoint)
+        }
     })
     .await;
     match saved {
+        Ok(Ok(())) if method == Method::PUT => StatusCode::NO_CONTENT.into_response(),
         Ok(Ok(())) => StatusCode::CREATED.into_response(),
         Ok(Err(error)) if error.kind() == io::ErrorKind::AlreadyExists => problem(
             StatusCode::CONFLICT,
@@ -1317,6 +1411,15 @@ pub(super) async fn from_env(
         && manager_origin.is_none()
         && routing_review.is_none()
         && crate::first_endpoint::available(&app.path).unwrap_or(false);
+    let active_config_empty = {
+        let runtime = app.current();
+        runtime.policy.config.routes.is_empty() && runtime.policy.config.aliases.is_empty()
+    };
+    let first_alias = if first_endpoint && active_config_empty {
+        first_alias_preference(env::var("SOULSTEADS_ROUTER_FIRST_ALIAS"))?
+    } else {
+        None
+    };
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = TcpListener::bind(address).await?;
     if manager_origin.is_some() {
@@ -1351,6 +1454,7 @@ pub(super) async fn from_env(
         storage_worker: Semaphore::new(1),
         direct_cookie,
         first_endpoint,
+        first_alias,
         local_registration,
         endpoint_checks: Semaphore::new(ENDPOINT_CHECK_LIMIT),
         manager_origin,
@@ -1391,11 +1495,18 @@ pub(super) async fn from_env(
         .route("/dashboard/setup", post(setup))
         .route("/dashboard/login", post(login))
         .route("/dashboard/logout", post(logout))
+        .route(
+            "/dashboard/account/credentials",
+            get(account_settings)
+                .post(change_owner)
+                .layer(DefaultBodyLimit::max(20480)),
+        )
         .route("/dashboard/status", get(router_status))
         .route(
             "/dashboard/setup/endpoints",
             get(first_endpoint_status)
                 .post(save_first_endpoint)
+                .put(save_first_endpoint)
                 .delete(remove_endpoint),
         )
         .route(
@@ -1440,6 +1551,49 @@ pub(super) async fn from_env(
     }))
 }
 
+fn first_alias_preference(value: Result<String, env::VarError>) -> io::Result<Option<String>> {
+    match value {
+        Err(env::VarError::NotPresent) => Ok(None),
+        Ok(alias)
+            if alias != "auto"
+                && alias.len() <= 58
+                && alias
+                    .bytes()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && alias.bytes().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || b"-_".contains(&c)
+                }) =>
+        {
+            Ok(Some(alias))
+        }
+        _ => Err(io::Error::other(
+            "SOULSTEADS_ROUTER_FIRST_ALIAS must be a lowercase alias of 1 to 58 letters, digits, hyphens or underscores, excluding auto",
+        )),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn first_alias_preference_accepts_only_usable_aliases() {
+    assert_eq!(
+        first_alias_preference(Err(env::VarError::NotPresent)).unwrap(),
+        None
+    );
+    assert_eq!(
+        first_alias_preference(Ok("local-chat".into()))
+            .unwrap()
+            .as_deref(),
+        Some("local-chat")
+    );
+    for invalid in ["", "auto", "Bad", "-bad", "a.b", &"a".repeat(59)] {
+        assert!(
+            first_alias_preference(Ok(invalid.into())).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AuthMode {
     Key,
@@ -1478,7 +1632,20 @@ pub(super) fn console_origin(port: u16) -> io::Result<(String, String)> {
 }
 
 async fn auth_options(State(console): State<Shared>) -> Response {
-    Json(serde_json::json!({"key": console.mode.key(), "password": console.mode.password()}))
+    let (key, password) = if console.needs_setup.load(Ordering::Acquire) {
+        (true, true)
+    } else {
+        let Some(methods) = console
+            .accounts
+            .lock()
+            .ok()
+            .and_then(|accounts| accounts.configured_methods().ok())
+        else {
+            return unavailable();
+        };
+        methods
+    };
+    Json(serde_json::json!({"key": key && console.mode.key(), "password": password && console.mode.password()}))
         .into_response()
 }
 
@@ -1494,7 +1661,7 @@ struct KeyLogin {
     key: String,
 }
 
-fn key_attempt(console: &Console) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
+fn auth_attempt(console: &Console) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
     let limited = || {
         problem(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1522,7 +1689,7 @@ async fn setup_key(State(console): State<Shared>, Json(setup): Json<KeySetup>) -
     if !console.needs_setup.load(Ordering::Acquire) {
         return problem(StatusCode::CONFLICT, "Operator already configured.");
     }
-    let permit = match key_attempt(&console) {
+    let permit = match auth_attempt(&console) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -1589,7 +1756,7 @@ async fn login_key(
     if !console.mode.key() {
         return problem(StatusCode::FORBIDDEN, "Key login is disabled.");
     }
-    let _permit = match key_attempt(&console) {
+    let _permit = match auth_attempt(&console) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -1627,7 +1794,7 @@ async fn issue_manager_launch(
     {
         return problem(StatusCode::FORBIDDEN, "Use the local launch socket.");
     }
-    let _permit = match key_attempt(&console) {
+    let _permit = match auth_attempt(&console) {
         Ok(permit) => permit,
         Err(error) => return error,
     };

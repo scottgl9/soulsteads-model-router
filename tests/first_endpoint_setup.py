@@ -966,7 +966,8 @@ def run_browser(binary, parent, port):
     driver = Path(__file__).resolve().with_name("first_endpoint_browser.mjs")
     endpoint = {"alias": "browser-chat", "base_url": f"http://127.0.0.1:{port}",
                 "model": MODEL, "context_limit": 8192}
-    account = {"username": "fixture-owner", "password": "fixture-only-browser-passphrase"}
+    account = {"username": "fixture-owner", "password": "fixture-only-browser-passphrase",
+               "preferred_alias": os.environ.get("SOULSTEADS_ROUTER_FIRST_ALIAS")}
 
     def browser(phase, payload):
         subprocess.run(["node", str(driver), ORIGIN, phase], input=json.dumps(payload),
@@ -994,6 +995,16 @@ def run_browser(binary, parent, port):
                                          "client_base_url": f"http://127.0.0.1:{inference_port}/v1",
                                          "vela_port": vela.server_port})
             assert vela.sent == ["Write a fixture haiku about the ocean."]
+    # A malformed preference cannot break an already configured Router: it is
+    # intentionally relevant only to an empty first-endpoint configuration.
+    preference = os.environ.get("SOULSTEADS_ROUTER_FIRST_ALIAS")
+    if preference is not None:
+        try:
+            os.environ["SOULSTEADS_ROUTER_FIRST_ALIAS"] = "INVALID ALIAS"
+            with start(binary, state):
+                assert endpoint["alias"] in catalog(key, inference_port)
+        finally:
+            os.environ["SOULSTEADS_ROUTER_FIRST_ALIAS"] = preference
     print("PASS: Chromium saved an endpoint, showed restart required, and showed it active after restart")
 
 

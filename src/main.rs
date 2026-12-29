@@ -782,6 +782,8 @@ const CLI_HELP: &str = "Route OpenAI-compatible requests across your own inferen
   soulsteads-router status [CONFIG.yaml] [--json]
   soulsteads-router storage [--config CONFIG.yaml] <status|sqlite|postgres|sync|pull|publish>
   soulsteads-router dashboard onboard PORT SETUP_CODE_FILE NEW_KEY_FILE
+  soulsteads-router dashboard setup-owner-stdin STATE_DIR
+  soulsteads-router dashboard change-owner-stdin STATE_DIR
   soulsteads-router setup init [DIR] [--port PORT]
   soulsteads-router setup discover BASE_URL
   soulsteads-router setup connect BASE_URL [OPTIONS]
@@ -789,6 +791,7 @@ const CLI_HELP: &str = "Route OpenAI-compatible requests across your own inferen
   soulsteads-router setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT
   soulsteads-router <keys|routing|service|hindsight|codex|copilot> ...
   soulsteads-router app [--port PORT] [--open-setup FILE]
+  soulsteads-router [--no-web-ui] CONFIG.yaml
   soulsteads-router --help
   soulsteads-router --version";
 
@@ -906,7 +909,7 @@ fn service_shutdown_signal()
     .shared())
 }
 
-async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     if args.first().is_some_and(|arg| arg == "storage") {
         return settings_storage::cli(&args[1..]).await;
     }
@@ -972,6 +975,8 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         println!("soulsteads-router policy reloaded");
         return Ok(());
     }
+    let no_web_ui = args.iter().any(|arg| arg == "--no-web-ui");
+    args.retain(|arg| arg != "--no-web-ui");
     let (check, path) = config_cli_args::policy(args)?;
     if check {
         let policy = config::load(&path)?;
@@ -979,6 +984,7 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         println!("soulsteads-router configuration valid");
         return Ok(());
     }
+    let web_ui = web_ui_enabled(no_web_ui, std::env::var("SOULSTEADS_WEB_UI"))?;
     let parsed = config::read(&path)?;
     // Exclude offline issuance from the initial snapshot through shutdown.
     let store_lock = parsed
@@ -1001,9 +1007,13 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             error
         }
     })?;
-    let dashboard = dashboard_auth::from_env(app_state.clone())
-        .await
-        .map_err(std::io::Error::other)?;
+    let dashboard = if web_ui {
+        dashboard_auth::from_env(app_state.clone())
+            .await
+            .map_err(std::io::Error::other)?
+    } else {
+        None
+    };
     let mut control_guard = None;
     if let Some(path) = &runtime.policy.config.key_store {
         let store = PathBuf::from(path);
@@ -1032,7 +1042,11 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         .route("/healthz", get(current_health))
         .route("/status", get(current_status))
         .route("/metrics", get(current_metrics))
-        .merge(dashboard::legacy_routes(address.ip(), dashboard.is_some()))
+        .merge(if web_ui {
+            dashboard::legacy_routes(address.ip(), dashboard.is_some())
+        } else {
+            Router::new()
+        })
         .with_state(app_state)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(request_logging::correlate));
@@ -1055,6 +1069,31 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     drop(policy_control_guard);
     drop(store_lock);
     Ok(())
+}
+
+fn web_ui_enabled(
+    disabled: bool,
+    setting: Result<String, std::env::VarError>,
+) -> Result<bool, &'static str> {
+    if disabled {
+        return Ok(false);
+    }
+    match setting.as_deref() {
+        Ok("true" | "1") | Err(std::env::VarError::NotPresent) => Ok(true),
+        Ok("false" | "0") => Ok(false),
+        _ => Err("SOULSTEADS_WEB_UI must be true, false, 1, or 0"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn web_ui_opt_out_defaults_and_precedence() {
+    use std::env::VarError;
+    assert_eq!(web_ui_enabled(false, Err(VarError::NotPresent)), Ok(true));
+    assert_eq!(web_ui_enabled(false, Ok("false".into())), Ok(false));
+    assert_eq!(web_ui_enabled(false, Ok("0".into())), Ok(false));
+    assert!(web_ui_enabled(false, Ok("invalid".into())).is_err());
+    assert_eq!(web_ui_enabled(true, Ok("invalid".into())), Ok(false));
 }
 
 #[cfg(test)]
