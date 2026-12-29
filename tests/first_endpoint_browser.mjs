@@ -23,7 +23,10 @@ try {
   await page.getByLabel("Password", { exact: true }).fill(fixture.password);
   const endpointReady = page.waitForResponse(response => response.url() === path && response.request().method() === "GET" && response.ok());
   await page.getByRole("button", { name: phase === "save" ? "Create account" : "Sign in", exact: true }).click();
-  await endpointReady;
+  // Inspect the authenticated dashboard response. Playwright's API client
+  // can send different loopback cookie and request headers than Chromium.
+  const firstStatus = await (await endpointReady).json();
+  assert.equal(firstStatus.can_save, true, "the owner can manage endpoints");
 
   const nav = page.getByRole("navigation", {name:"Dashboard sections"});
   async function chooseSection(name) {
@@ -45,7 +48,6 @@ try {
   const checkStatus = panel.locator("#first-endpoint-discovery-status");
   const remove = button(`Remove ${endpoint.alias}`);
   const aliasField = panel.getByLabel("Model alias");
-  const firstStatus = await (await page.request.get(path)).json();
   assert.equal(firstStatus.first_alias, phase === "save" ? (fixture.preferred_alias ?? null) : null,
     "preference is exposed only while the managed configuration is empty");
   if (phase === "save") {
