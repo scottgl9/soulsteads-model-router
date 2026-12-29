@@ -118,3 +118,11 @@ This is an early release. Review the [compatibility limits](docs/COMPATIBILITY.m
 and verify your client, model, and route before migrating existing workloads.
 
 <!-- Soulsteads project concept and direction: Scott Glover (scottgl@gmail.com). -->
+
+### Running without the web UI
+
+Pass `--no-web-ui` with the Router configuration, or set
+`SOULSTEADS_WEB_UI=false` (or `0`), to suppress both the loopback dashboard and
+the separately configured operator console. The inference API remains available
+on its configured listener. `true` or `1` retains the default behavior; invalid
+values are rejected. The flag takes precedence over the environment.
