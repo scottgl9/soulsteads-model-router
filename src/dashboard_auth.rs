@@ -1569,7 +1569,20 @@ pub(super) fn console_origin(port: u16) -> io::Result<(String, String)> {
 }
 
 async fn auth_options(State(console): State<Shared>) -> Response {
-    Json(serde_json::json!({"key": console.mode.key(), "password": console.mode.password()}))
+    let (key, password) = if console.needs_setup.load(Ordering::Acquire) {
+        (true, true)
+    } else {
+        let Some(methods) = console
+            .accounts
+            .lock()
+            .ok()
+            .and_then(|accounts| accounts.configured_methods().ok())
+        else {
+            return unavailable();
+        };
+        methods
+    };
+    Json(serde_json::json!({"key": key && console.mode.key(), "password": password && console.mode.password()}))
         .into_response()
 }
 

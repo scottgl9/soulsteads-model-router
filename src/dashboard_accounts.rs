@@ -136,8 +136,8 @@ impl Accounts {
         self.new
     }
 
-    // Used only after the local one-use grant has been verified. The regular
-    // setup transaction still checks the durable manual verifier atomically.
+    // The browser verifies the local grant before calling this. A host setup
+    // command can call it directly while holding the private directory lock.
     pub(super) fn setup_local(
         &self,
         username: &str,
@@ -266,6 +266,23 @@ impl Accounts {
         Ok(())
     }
 
+    fn key_configured(&self) -> rusqlite::Result<bool> {
+        self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='operator_key')",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub(super) fn configured_methods(&self) -> rusqlite::Result<(bool, bool)> {
+        let password = self.db.query_row(
+            "SELECT username IS NOT NULL AND username != '@key-only' FROM operator WHERE slot = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok((self.key_configured()?, password))
+    }
+
     pub(super) fn login_key(&self, key: &str) -> std::result::Result<(), LoginError> {
         use LoginError::*;
         if key.len() != 43
@@ -275,10 +292,7 @@ impl Accounts {
         {
             return Err(Invalid);
         }
-        let exists: bool = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='operator_key')", [], |r| r.get(0),
-        ).map_err(|_| Internal)?;
-        if !exists {
+        if !self.key_configured().map_err(|_| Internal)? {
             return Err(Invalid);
         }
         let expected: Vec<u8> = self
