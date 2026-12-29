@@ -7,13 +7,14 @@ use std::{
     time::Duration,
 };
 
-use crate::dashboard_accounts::{Accounts, digest, random_token};
+use crate::dashboard_accounts::{Accounts, PasswordChange, digest, random_token};
 
 pub(super) const USAGE: &str = "Usage:
   soulsteads-router dashboard onboard PORT SETUP_CODE_FILE NEW_KEY_FILE
-  soulsteads-router dashboard setup-owner-stdin STATE_DIR";
+  soulsteads-router dashboard setup-owner-stdin STATE_DIR
+  soulsteads-router dashboard change-owner-stdin STATE_DIR";
 
-fn setup_owner(state: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn owner_command(state: &Path, change: bool) -> Result<(), Box<dyn std::error::Error>> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Credentials {
@@ -25,15 +26,27 @@ fn setup_owner(state: &Path) -> Result<(), Box<dyn std::error::Error>> {
         return Err("use private non-terminal input".into());
     }
     let mut input = Vec::new();
-    io::stdin().take(8193).read_to_end(&mut input)?;
-    if input.len() > 8192 {
+    io::stdin().take(20481).read_to_end(&mut input)?;
+    if input.len() > 20480 {
         return Err("invalid owner credentials".into());
     }
-    let credentials: Credentials =
-        serde_json::from_slice(&input).map_err(|_| "invalid owner credentials")?;
+    if change && !state.is_dir() {
+        return Err("dashboard account state does not exist".into());
+    }
     let accounts = Accounts::open(state).map_err(
         |_| "dashboard state unavailable; stop the Router dashboard and check its private files",
     )?;
+    if change {
+        let replacement: PasswordChange =
+            serde_json::from_slice(&input).map_err(|_| "invalid owner credentials")?;
+        accounts
+            .change_password(&replacement)
+            .map_err(|_| "review the current password, new username, and new password")?;
+        println!("Operator credentials updated.");
+        return Ok(());
+    }
+    let credentials: Credentials =
+        serde_json::from_slice(&input).map_err(|_| "invalid owner credentials")?;
     if accounts.needs_setup()? {
         accounts.setup_local(&credentials.username, &credentials.password)
             .map_err(|_| "could not create the operator account; review the credentials and dashboard state")?;
@@ -48,9 +61,9 @@ fn setup_owner(state: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
 pub(super) async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if let [command, state] = args
-        && command == "setup-owner-stdin"
+        && matches!(command.as_str(), "setup-owner-stdin" | "change-owner-stdin")
     {
-        return setup_owner(Path::new(state));
+        return owner_command(Path::new(state), command == "change-owner-stdin");
     }
     let [command, port, code_path, key_path] = args else {
         return Err(USAGE.into());

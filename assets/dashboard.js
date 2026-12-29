@@ -103,6 +103,52 @@
     }
   }
 
+  if (sessionMode) {
+    const accountLink = byId("account-nav");
+    const accountSettings = byId("account-settings");
+    const changeOwner = byId("change-owner-form");
+    const accountStatus = byId("account-change-status");
+    fetch("/dashboard/account/credentials", { credentials: "same-origin", cache: "no-store" })
+      .then(response => response.ok ? response.json() : null)
+      .then(account => {
+        if (!account?.username) return;
+        byId("owner-new-username").value = account.username;
+        accountLink.hidden = false;
+        accountSettings.hidden = false;
+        if (location.hash === accountLink.hash) syncNavigation();
+      })
+      .catch(() => {});
+    changeOwner.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = changeOwner.querySelector("button");
+      if (button.disabled) return;
+      const request = Object.fromEntries(new FormData(changeOwner));
+      if (request.password !== request.confirmation) {
+        accountStatus.textContent = "Passwords do not match.";
+        return;
+      }
+      button.disabled = true;
+      accountStatus.textContent = "Saving sign-in credentials…";
+      try {
+        const response = await fetch("/dashboard/account/credentials", {
+          method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+        });
+        if (response.status === 204) {
+          changeOwner.reset();
+          window.location.replace("/dashboard");
+          return;
+        }
+        const result = await response.json().catch(() => ({}));
+        accountStatus.textContent = result.error || "Could not save credentials. Try again.";
+      } catch {
+        accountStatus.textContent = "Could not confirm the change. Check your sign-in before retrying.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
   function selectView(hash, replace = false, focusHeading = true) {
     if (!navigation.some(link => !link.hidden && link.hash === hash)) return;
     if (location.hash !== hash) {

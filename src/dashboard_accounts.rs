@@ -24,6 +24,34 @@ pub(super) enum LoginError {
     Internal,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PasswordChange {
+    pub(super) current_password: String,
+    pub(super) username: String,
+    pub(super) password: String,
+    pub(super) confirmation: String,
+}
+
+fn valid_password_credentials(username: &str, password: &str) -> bool {
+    (3..=64).contains(&username.len())
+        && username
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        && password.chars().count() >= 12
+        && password.len() <= 1024
+}
+
+fn password_verifier(password: &str) -> std::result::Result<String, LoginError> {
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).map_err(|_| LoginError::Internal)?;
+    let salt = SaltString::encode_b64(&salt).map_err(|_| LoginError::Internal)?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|_| LoginError::Internal)
+}
+
 pub(super) struct Accounts {
     db: Connection,
     code_file: PathBuf,
@@ -209,13 +237,7 @@ impl Accounts {
         if !self.needs_setup().map_err(|_| Internal)? {
             return Err(AlreadyConfigured);
         }
-        if password_login.is_some()
-            && (!(3..=64).contains(&username.len())
-                || !username
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                || password.chars().count() < 12
-                || password.len() > 1024)
+        if password_login.is_some() && !valid_password_credentials(username, password)
             || code.len() != 43
         {
             return Err(Invalid);
@@ -234,14 +256,8 @@ impl Accounts {
         )) {
             return Err(Invalid);
         }
-        let mut salt = [0u8; 16];
-        getrandom::fill(&mut salt).map_err(|_| Internal)?;
         let verifier = if password_login.is_some() {
-            let salt = SaltString::encode_b64(&salt).map_err(|_| Internal)?;
-            Argon2::default()
-                .hash_password(password.as_bytes(), &salt)
-                .map_err(|_| Internal)?
-                .to_string()
+            password_verifier(password)?
         } else {
             "!".to_string()
         };
@@ -274,13 +290,16 @@ impl Accounts {
         )
     }
 
-    pub(super) fn configured_methods(&self) -> rusqlite::Result<(bool, bool)> {
-        let password = self.db.query_row(
-            "SELECT username IS NOT NULL AND username != '@key-only' FROM operator WHERE slot = 1",
+    pub(super) fn password_username(&self) -> rusqlite::Result<Option<String>> {
+        self.db.query_row(
+            "SELECT CASE WHEN username != '@key-only' THEN username END FROM operator WHERE slot = 1",
             [],
             |row| row.get(0),
-        )?;
-        Ok((self.key_configured()?, password))
+        )
+    }
+
+    pub(super) fn configured_methods(&self) -> rusqlite::Result<(bool, bool)> {
+        Ok((self.key_configured()?, self.password_username()?.is_some()))
     }
 
     pub(super) fn login_key(&self, key: &str) -> std::result::Result<(), LoginError> {
@@ -309,6 +328,30 @@ impl Accounts {
         } else {
             Err(Invalid)
         }
+    }
+
+    pub(super) fn change_password(
+        &self,
+        change: &PasswordChange,
+    ) -> std::result::Result<(), LoginError> {
+        use LoginError::*;
+        if change.password != change.confirmation
+            || !valid_password_credentials(&change.username, &change.password)
+        {
+            return Err(Invalid);
+        }
+        let Some(current) = self.password_username().map_err(|_| Internal)? else {
+            return Err(Invalid);
+        };
+        self.login(&current, &change.current_password)?;
+        let verifier = password_verifier(&change.password)?;
+        self.db
+            .execute(
+                "UPDATE operator SET username = ?1, password_hash = ?2 WHERE slot = 1",
+                params![change.username, verifier],
+            )
+            .map_err(|_| Internal)?;
+        Ok(())
     }
 
     pub(super) fn login(
@@ -340,5 +383,42 @@ impl Accounts {
         } else {
             Err(Invalid)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_password_preserves_the_operator_key() {
+        let root = tempfile::tempdir().unwrap();
+        let accounts = Accounts::open(&root.path().join("dashboard")).unwrap();
+        let code = fs::read_to_string(&accounts.code_file).unwrap();
+        let key = random_token().unwrap();
+        accounts
+            .setup_key(
+                code.trim(),
+                Some(("owner", "original fixture phrase")),
+                digest(&key),
+            )
+            .unwrap();
+        let mut change = PasswordChange {
+            current_password: "wrong fixture phrase".into(),
+            username: "new-owner".into(),
+            password: "replacement fixture phrase".into(),
+            confirmation: "replacement fixture phrase".into(),
+        };
+        assert_eq!(accounts.change_password(&change), Err(LoginError::Invalid));
+        change.current_password = "original fixture phrase".into();
+        accounts.change_password(&change).unwrap();
+        assert_eq!(
+            accounts.login("owner", "original fixture phrase"),
+            Err(LoginError::Invalid)
+        );
+        accounts
+            .login("new-owner", "replacement fixture phrase")
+            .unwrap();
+        accounts.login_key(&key).unwrap();
     }
 }

@@ -1,7 +1,7 @@
 //! Loopback-only operator UI. Sessions do not authorize the inference listener.
 use super::{
     AppState, config, dashboard,
-    dashboard_accounts::{Accounts, LoginError, digest, random_token},
+    dashboard_accounts::{Accounts, LoginError, PasswordChange, digest, random_token},
     first_endpoint::{
         check_endpoint_chat, check_endpoint_stream, complete_probe_stream, discovery_client,
         endpoint_models, local_endpoint_ready, normalize_local_url, points_to_loopback_port,
@@ -292,25 +292,10 @@ async fn authenticate(
             "Password authentication is disabled.",
         );
     }
-    let limited = || {
-        problem(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Wait a moment and try again.",
-        )
+    let permit = match auth_attempt(&console) {
+        Ok(permit) => permit,
+        Err(error) => return error,
     };
-    let Ok(permit) = console.auth_worker.clone().try_acquire_owned() else {
-        return limited();
-    };
-    {
-        let Ok(mut next) = console.next_attempt.lock() else {
-            return unavailable();
-        };
-        let now = Instant::now();
-        if *next > now {
-            return limited();
-        }
-        *next = now + ATTEMPT_INTERVAL;
-    }
     let worker = console.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -334,14 +319,14 @@ async fn authenticate(
                 Ok(())
             }
             None => accounts.login(&username, &password),
-        }
+        }?;
+        worker
+            .new_session(&headers)
+            .map_err(|_| LoginError::Internal)
     })
     .await;
     match result {
-        Ok(Ok(())) => match console.new_session(&headers) {
-            Ok(cookie) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response(),
-            Err(()) => unavailable(),
-        },
+        Ok(Ok(cookie)) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response(),
         Ok(Err(LoginError::Invalid)) => problem(
             StatusCode::UNAUTHORIZED,
             "Check your sign-in or setup details and try again.",
@@ -393,6 +378,78 @@ async fn logout(State(console): State<Shared>, headers: HeaderMap) -> Response {
     ))
     .expect("fixed cookie format");
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+}
+
+async fn account_settings(State(console): State<Shared>, headers: HeaderMap) -> Response {
+    if setup_session(&console, &headers).is_none() {
+        return problem(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to view account settings.",
+        );
+    }
+    if !console.mode.password() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let Some(username) = console
+        .accounts
+        .lock()
+        .ok()
+        .and_then(|account| account.password_username().ok())
+    else {
+        return unavailable();
+    };
+    Json(serde_json::json!({"username": username})).into_response()
+}
+
+async fn change_owner(
+    State(console): State<Shared>,
+    headers: HeaderMap,
+    Json(change): Json<PasswordChange>,
+) -> Response {
+    if !console.mode.password() {
+        return problem(
+            StatusCode::FORBIDDEN,
+            "Password authentication is disabled.",
+        );
+    }
+    let Some(session) = setup_session(&console, &headers) else {
+        return problem(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to change your credentials.",
+        );
+    };
+    let permit = match auth_attempt(&console) {
+        Ok(permit) => permit,
+        Err(error) => return error,
+    };
+    let worker = console.clone();
+    let changed = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let accounts = worker.accounts.lock().map_err(|_| LoginError::Internal)?;
+        let mut sessions = worker.sessions.lock().map_err(|_| LoginError::Internal)?;
+        if !sessions
+            .get(&session)
+            .is_some_and(|deadline| *deadline > Instant::now())
+        {
+            return Err(LoginError::Invalid);
+        }
+        accounts.change_password(&change)?;
+        let old: Vec<_> = sessions.drain().map(|(key, _)| key).collect();
+        drop(sessions);
+        for key in old {
+            storage::forget(&worker, key);
+        }
+        Ok(())
+    })
+    .await;
+    match changed {
+        Ok(Ok(())) => logout(State(console), headers).await,
+        Ok(Err(LoginError::Invalid)) => problem(
+            StatusCode::UNAUTHORIZED,
+            "Review the current password, new username, and new password.",
+        ),
+        _ => unavailable(),
+    }
 }
 
 async fn router_status(State(console): State<Shared>, headers: HeaderMap) -> Response {
@@ -1438,6 +1495,12 @@ pub(super) async fn from_env(
         .route("/dashboard/setup", post(setup))
         .route("/dashboard/login", post(login))
         .route("/dashboard/logout", post(logout))
+        .route(
+            "/dashboard/account/credentials",
+            get(account_settings)
+                .post(change_owner)
+                .layer(DefaultBodyLimit::max(20480)),
+        )
         .route("/dashboard/status", get(router_status))
         .route(
             "/dashboard/setup/endpoints",
@@ -1598,7 +1661,7 @@ struct KeyLogin {
     key: String,
 }
 
-fn key_attempt(console: &Console) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
+fn auth_attempt(console: &Console) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
     let limited = || {
         problem(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1626,7 +1689,7 @@ async fn setup_key(State(console): State<Shared>, Json(setup): Json<KeySetup>) -
     if !console.needs_setup.load(Ordering::Acquire) {
         return problem(StatusCode::CONFLICT, "Operator already configured.");
     }
-    let permit = match key_attempt(&console) {
+    let permit = match auth_attempt(&console) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -1693,7 +1756,7 @@ async fn login_key(
     if !console.mode.key() {
         return problem(StatusCode::FORBIDDEN, "Key login is disabled.");
     }
-    let _permit = match key_attempt(&console) {
+    let _permit = match auth_attempt(&console) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -1731,7 +1794,7 @@ async fn issue_manager_launch(
     {
         return problem(StatusCode::FORBIDDEN, "Use the local launch socket.");
     }
-    let _permit = match key_attempt(&console) {
+    let _permit = match auth_attempt(&console) {
         Ok(permit) => permit,
         Err(error) => return error,
     };

@@ -32,6 +32,7 @@
         <span class="nav-label">Policy</span>
         <a href="#routing-heading" data-view="routing"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h14M9 3v4m6 3v4m-5 3v4"/></svg>Routing policies</a>
         <a href="#alias-heading" data-view="aliases"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg>Model aliases</a>
+        <a id="account-nav" href="#account-heading" data-view="account" hidden>Account settings</a>
         <a id="storage-nav" href="#storage-heading" data-view="storage" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 4 16 4 16 0V5M4 12v7c0 4 16 4 16 0v-7"/></svg>Settings storage</a>
       </div>
       <div class="nav-group">
@@ -72,6 +73,23 @@
           <button id="refresh-button" type="button" disabled>Refresh</button>
           <button id="signout-button" type="button" disabled>Sign out</button>
         </div>
+      </form>
+    </section>
+
+    <section id="account-settings" class="panel route-detail" data-router-view="account" aria-labelledby="account-heading" hidden>
+      <h2 id="account-heading" tabindex="-1">Account settings</h2>
+      <p class="section-note">Change your username or password. After saving, sign in again with the updated credentials.</p>
+      <form id="change-owner-form" class="endpoint-grid">
+        <div><label for="owner-current-password">Current password</label>
+          <input id="owner-current-password" name="current_password" type="password" autocomplete="current-password" maxlength="1024" required></div>
+        <div><label for="owner-new-username">Username</label>
+          <input id="owner-new-username" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" minlength="3" maxlength="64" required></div>
+        <div><label for="owner-new-password">New password</label>
+          <input id="owner-new-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></div>
+        <div><label for="owner-confirmation">Confirm new password</label>
+          <input id="owner-confirmation" name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></div>
+        <div class="endpoint-actions"><button type="submit">Save sign-in credentials</button></div>
+        <p id="account-change-status" role="status"></p>
       </form>
     </section>
 
