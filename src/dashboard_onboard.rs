@@ -1,18 +1,70 @@
-//! Host-local onboarding client. Only the running console may consume setup state.
+//! Host-local dashboard onboarding commands.
 use std::{
     fs::OpenOptions,
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     time::Duration,
 };
 
-use crate::dashboard_accounts::{digest, random_token};
+use crate::dashboard_accounts::{Accounts, PasswordChange, digest, random_token};
 
-pub(super) const USAGE: &str =
-    "Usage: soulsteads-router dashboard onboard PORT SETUP_CODE_FILE NEW_KEY_FILE";
+pub(super) const USAGE: &str = "Usage:
+  soulsteads-router dashboard onboard PORT SETUP_CODE_FILE NEW_KEY_FILE
+  soulsteads-router dashboard setup-owner-stdin STATE_DIR
+  soulsteads-router dashboard change-owner-stdin STATE_DIR";
+
+fn owner_command(state: &Path, change: bool) -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Credentials {
+        username: String,
+        password: String,
+    }
+
+    if io::stdin().is_terminal() {
+        return Err("use private non-terminal input".into());
+    }
+    let mut input = Vec::new();
+    io::stdin().take(20481).read_to_end(&mut input)?;
+    if input.len() > 20480 {
+        return Err("invalid owner credentials".into());
+    }
+    if change && !state.is_dir() {
+        return Err("dashboard account state does not exist".into());
+    }
+    let accounts = Accounts::open(state).map_err(
+        |_| "dashboard state unavailable; stop the Router dashboard and check its private files",
+    )?;
+    if change {
+        let replacement: PasswordChange =
+            serde_json::from_slice(&input).map_err(|_| "invalid owner credentials")?;
+        accounts
+            .change_password(&replacement)
+            .map_err(|_| "review the current password, new username, and new password")?;
+        println!("Operator credentials updated.");
+        return Ok(());
+    }
+    let credentials: Credentials =
+        serde_json::from_slice(&input).map_err(|_| "invalid owner credentials")?;
+    if accounts.needs_setup()? {
+        accounts.setup_local(&credentials.username, &credentials.password)
+            .map_err(|_| "could not create the operator account; review the credentials and dashboard state")?;
+    } else {
+        accounts
+            .login(&credentials.username, &credentials.password)
+            .map_err(|_| "saved operator credentials differ")?;
+    }
+    println!("Operator account ready.");
+    Ok(())
+}
 
 pub(super) async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    if let [command, state] = args
+        && matches!(command.as_str(), "setup-owner-stdin" | "change-owner-stdin")
+    {
+        return owner_command(Path::new(state), command == "change-owner-stdin");
+    }
     let [command, port, code_path, key_path] = args else {
         return Err(USAGE.into());
     };

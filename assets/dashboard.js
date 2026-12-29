@@ -103,6 +103,52 @@
     }
   }
 
+  if (sessionMode) {
+    const accountLink = byId("account-nav");
+    const accountSettings = byId("account-settings");
+    const changeOwner = byId("change-owner-form");
+    const accountStatus = byId("account-change-status");
+    fetch("/dashboard/account/credentials", { credentials: "same-origin", cache: "no-store" })
+      .then(response => response.ok ? response.json() : null)
+      .then(account => {
+        if (!account?.username) return;
+        byId("owner-new-username").value = account.username;
+        accountLink.hidden = false;
+        accountSettings.hidden = false;
+        if (location.hash === accountLink.hash) syncNavigation();
+      })
+      .catch(() => {});
+    changeOwner.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = changeOwner.querySelector("button");
+      if (button.disabled) return;
+      const request = Object.fromEntries(new FormData(changeOwner));
+      if (request.password !== request.confirmation) {
+        accountStatus.textContent = "Passwords do not match.";
+        return;
+      }
+      button.disabled = true;
+      accountStatus.textContent = "Saving sign-in credentials…";
+      try {
+        const response = await fetch("/dashboard/account/credentials", {
+          method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+        });
+        if (response.status === 204) {
+          changeOwner.reset();
+          window.location.replace("/dashboard");
+          return;
+        }
+        const result = await response.json().catch(() => ({}));
+        accountStatus.textContent = result.error || "Could not save credentials. Try again.";
+      } catch {
+        accountStatus.textContent = "Could not confirm the change. Check your sign-in before retrying.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
   function selectView(hash, replace = false, focusHeading = true) {
     if (!navigation.some(link => !link.hidden && link.hash === hash)) return;
     if (location.hash !== hash) {
@@ -1990,6 +2036,7 @@
     const list = byId("first-endpoint-list"), refresh = byId("first-endpoint-refresh");
     const discover = byId("first-endpoint-discover"), probe = byId("first-endpoint-probe");
     const submit = byId("first-endpoint-submit"), model = byId("first-endpoint-model");
+    const cancelEdit = byId("first-endpoint-cancel-edit");
     const provider = byId("first-endpoint-provider"), url = byId("first-endpoint-url");
     const apiKey = byId("first-endpoint-api-key"), alias = byId("first-endpoint-alias");
     const lanes = byId("first-endpoint-lanes"), context = byId("first-endpoint-context");
@@ -1998,7 +2045,7 @@
     const options = { credentials: "same-origin", cache: "no-store", redirect: "error" };
     const restart = "Restart Router to apply the saved configuration.";
     let phase = null, snapshot = null, needsReview = false, localUrl = "", suggestion = "", initialRead = true;
-    let autoHealthStale = false;
+    let autoHealthStale = false, editing = null;
     const steps = [...panel.querySelectorAll("[data-endpoint-step]")];
     const laneDraft = { local: "1", openai: "4" };
     const openai = () => provider.value === "openai";
@@ -2017,6 +2064,11 @@
     function syncControls() {
       fields.disabled = !snapshot?.can_save || needsReview || phase === "write" || phase === "read";
       discover.disabled = phase !== null;
+      provider.disabled = editing !== null || phase === "discover" || phase === "probe";
+      alias.readOnly = editing !== null;
+      cancelEdit.hidden = editing === null;
+      cancelEdit.disabled = phase !== null;
+      submit.textContent = editing ? "Save endpoint changes" : "Save endpoint";
       model.disabled = modelFields.hidden || phase === "probe";
       submit.disabled = phase !== null || !model.value || (openai() && !billedCheck.checked);
       billedCheck.disabled = phase !== null || !openai() || !model.value;
@@ -2028,7 +2080,7 @@
       velaSave.disabled = !snapshot?.auto?.context_limit;
       velaCheck.disabled = velaText.disabled = !snapshot?.can_save || phase !== null;
       for (const target of Object.values(velaTargets)) target.disabled = !velaEnabled.checked;
-      firstAutoWrap.hidden = openai() || snapshot?.endpoints.some(endpoint => endpoint.provider === "local");
+      firstAutoWrap.hidden = Boolean(editing) || openai() || snapshot?.endpoints.some(endpoint => endpoint.provider === "local");
       for (const remove of list.querySelectorAll("button")) remove.disabled = !snapshot?.can_save || needsReview || phase !== null;
       const step = phase === "write" ? "save" : modelFields.hidden ? "connect" : model.value ? "save" : "model";
       for (const item of steps) {
@@ -2083,8 +2135,8 @@
       billedCheck.checked = false;
       const option = model.selectedOptions[0];
       const limit = option?.dataset.context;
-      context.value = limit || "";
-      if (model.value && (!alias.value || alias.value === suggestion)) {
+      context.value = editing?.context_limit ?? limit ?? "";
+      if (!editing && model.value && (!alias.value || alias.value === suggestion)) {
         suggestion = !openai() && snapshot?.endpoints.length === 0 && typeof snapshot.first_alias === "string"
           ? snapshot.first_alias
           : model.value.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 58) || "local-chat";
@@ -2097,11 +2149,38 @@
       syncControls();
     });
 
+    function resetEndpoint() {
+      editing = null;
+      form.reset();
+      syncProvider();
+      discoveryMessage.textContent = "";
+    }
+
+    cancelEdit.addEventListener("click", () => {
+      resetEndpoint();
+      message.textContent = "";
+      url.focus();
+    });
+
+    function beginEdit(endpoint, revision) {
+      if (phase !== null || needsReview || !snapshot?.can_save) return;
+      editing = { ...endpoint, revision };
+      provider.value = "local";
+      localUrl = endpoint.base_url;
+      syncProvider();
+      alias.value = endpoint.alias;
+      lanes.value = endpoint.lanes;
+      stream.checked = endpoint.streaming;
+      tools.checked = endpoint.tools;
+      message.textContent = `Editing ${endpoint.alias}. Check live models before saving.`;
+      url.focus();
+    }
+
     function request(method, body, suffix = "") {
-      return fetch(path + suffix, { ...options, method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-        // A save may run health and catalog checks followed by three sequential
-        // 12-second capability checks. Allow time for those and the config write.
-        signal: AbortSignal.timeout(body.probe ? 135000 : suffix === "" && method === "POST" ? 60000 : 20000) });
+      const headers = { "Content-Type": "application/json" };
+      if (method === "PUT") headers["If-Match"] = `"${editing.revision}"`;
+      return fetch(path + suffix, { ...options, method, headers, body: JSON.stringify(body),
+        signal: AbortSignal.timeout(body.probe ? 135000 : suffix === "" && method !== "DELETE" ? 60000 : 20000) });
     }
     function renderAutoHealth() {
       const live = payload?.active_auto;
@@ -2179,7 +2258,16 @@
             void mutate("DELETE", { alias: endpoint.alias });
           }
         });
-        row.append(detail, remove); list.append(row);
+        const actions = element("div", undefined, "endpoint-actions");
+        if (endpoint.provider === "local" && result.auto?.revision) {
+          const edit = element("button", `Edit ${endpoint.alias}`);
+          edit.type = "button";
+          edit.addEventListener("click", () => beginEdit(endpoint, result.auto.revision));
+          actions.append(edit);
+        }
+        actions.append(remove);
+        row.append(detail, actions);
+        list.append(row);
       }
       if (result.can_save && !result.endpoints.length) list.append(element("p", "No saved endpoints yet.", "empty"));
       savedAuto = autoDraft(); savedVela = velaDraft();
@@ -2189,6 +2277,7 @@
     async function reloadEndpoints() {
       if (phase !== null) return;
       if (!discardDrafts()) return;
+      if (editing) resetEndpoint();
       phase = "read"; syncControls();
       message.textContent = "Checking saved endpoints…";
       try {
@@ -2266,14 +2355,14 @@
         discoveryMessage.textContent = error instanceof TypeError || error instanceof SyntaxError
           ? "Could not complete the model check. Try again." : error.message;
       } finally {
-        url.disabled = false; provider.disabled = false; apiKey.disabled = !openai();
+        url.disabled = false; apiKey.disabled = !openai();
         phase = null; syncControls();
       }
     }
 
     async function mutate(method, endpoint) {
       if (!discardDrafts()) return;
-      const adding = method === "POST";
+      const adding = method !== "DELETE";
       const label = adding ? "save" : "removal";
       if (adding) billedCheck.checked = false;
       phase = "write"; syncControls();
@@ -2281,17 +2370,16 @@
       let confirmed = false, refusal = "";
       try {
         const response = await request(method, endpoint);
-        confirmed = response.status === (adding ? 201 : 204);
+        confirmed = response.status === (method === "POST" ? 201 : 204);
         if (!confirmed && response.status >= 400 && response.status < 500) {
           const body = await response.json().catch(() => ({}));
           refusal = typeof body.error === "string" ? body.error : `Endpoint ${label} was rejected. Check your session and settings.`;
         }
       } catch { /* Reconcile an unknown outcome by reading config, never by replaying. */ }
       if (adding && confirmed) {
-        form.reset();
+        resetEndpoint();
         provider.value = endpoint.provider;
         syncProvider();
-        discoveryMessage.textContent = "";
       }
       const unconfirmed = `Could not confirm the ${label}.`;
       const review = "Select Refresh endpoints to check before making another change.";
@@ -2330,6 +2418,7 @@
       event.preventDefault();
       if (submit.disabled || phase !== null || needsReview || !snapshot?.can_save || !form.reportValidity()) return;
       const endpoint = Object.fromEntries(new FormData(form));
+      if (editing) endpoint.provider = "local";
       endpoint.context_limit = Number(endpoint.context_limit);
       endpoint.lanes = Number(endpoint.lanes);
       endpoint.base_url = endpoint.base_url.trim();
@@ -2341,7 +2430,7 @@
         if (tools.checked) endpoint.tools = true;
         if (!firstAutoWrap.hidden && firstAuto.checked) endpoint.enable_auto = true;
       }
-      void mutate("POST", endpoint);
+      void mutate(editing ? "PUT" : "POST", endpoint);
     });
     autoEnabled.addEventListener("change", syncControls);
     autoForm.addEventListener("submit", async event => {

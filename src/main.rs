@@ -782,6 +782,8 @@ const CLI_HELP: &str = "Route OpenAI-compatible requests across your own inferen
   soulsteads-router status [CONFIG.yaml] [--json]
   soulsteads-router storage [--config CONFIG.yaml] <status|sqlite|postgres|sync|pull|publish>
   soulsteads-router dashboard onboard PORT SETUP_CODE_FILE NEW_KEY_FILE
+  soulsteads-router dashboard setup-owner-stdin STATE_DIR
+  soulsteads-router dashboard change-owner-stdin STATE_DIR
   soulsteads-router setup init [DIR] [--port PORT]
   soulsteads-router setup discover BASE_URL
   soulsteads-router setup connect BASE_URL [OPTIONS]

@@ -67,6 +67,18 @@ ends its session; locking Manager's Vault prevents new launches and does not
 sign out an existing Router session.
 
 
+### Change the operator sign-in
+
+Open **Account settings** and enter the current password, the username you
+want to use, and the new password twice. Saving ends every browser session.
+Existing operator keys and inference credentials remain usable.
+
+For a stopped dashboard, use `dashboard change-owner-stdin STATE_DIR` with a
+private pipe containing a JSON object with the string fields `current_password`,
+`username`, `password` and `confirmation`. `STATE_DIR` is the configured dashboard
+state directory. Restart Router and sign in with the updated credentials.
+
+
 ## Find the backend behind a model alias
 
 Open **Model aliases & endpoints** to see the configured local mappings: client-facing alias → router route → upstream model ID and physical API base URL. Search by alias, route, model ID, or address. Each route shows its priority and whether it is primary, fallback-only, or disabled for that alias. All routes for a matching alias remain visible so you can compare them. For a proxied route, the proxy endpoint is distinct from its configured physical route and endpoint. **Inspect route** shows the same mapping alongside the route's current health and probe results.
