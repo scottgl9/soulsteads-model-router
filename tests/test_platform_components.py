@@ -21,16 +21,16 @@ class PlatformComponents(unittest.TestCase):
     def test_exact_reviewed_manifest_and_component_bytes(self):
         # Independent immutable review pins, not read from components.json.
         self.assertEqual(sha256((BUNDLE / "components.json").read_bytes()).hexdigest(),
-                         "f5ae9ce7e7c4cec17adbce8a010206bbac764ea2de7a5c73fa4044a007511dd0")
+                         "ca5de9d48fabda9587c19031cf26eccf1322f998d2abd0626ef6faf5cda96944")
         manifest = S["verify"]()
-        self.assertEqual(manifest["source_commit"], "97401055e9d67fb5f1f304e7b2b3f0b4ff388663")
+        self.assertEqual(manifest["source_commit"], "cf856c40882b6c1ef34a207733b09c1fd5e8143b")
         for file, source, digest in [
             ("private_service.rs", "crates/platform-service/src/private_service.rs",
              "48b501a5b9c2aec045657da17f421232937eef1fad90ed2ef6668e7bf3219f9a"),
             ("local_registration.rs", "crates/platform-auth/src/local_registration.rs",
              "c4dee1cef11defee03aae204cddd3bac6e84e8a7d79636d7befefd1645d3bd6a"),
             ("product_app.rs", "crates/platform-core/src/product_app.rs",
-             "840ca5ee737f4bdcc3acb767a82057bedd0cc9ea629a3f8c6209b4a7aa57b688"),
+             "9e21dae16a18f76cfe666e2b9e09db257f9b59f4c9bd5b5105e55bc7aac36202"),
             ("user_layout.rs", "crates/platform-core/src/user_layout.rs",
              "d2bd807f8ee364790b1bcd519d4324dbaa2e572cee71906c904a7d8562627f80"),
             ("platform_release.py", "tooling/platform_release.py",
