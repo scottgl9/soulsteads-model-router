@@ -851,6 +851,7 @@ async fn preview_setup_vela(
 
 async fn save_first_endpoint(
     State(console): State<Shared>,
+    method: Method,
     headers: HeaderMap,
     Json(mut endpoint): Json<crate::first_endpoint::FirstEndpoint>,
 ) -> Response {
@@ -859,6 +860,28 @@ async fn save_first_endpoint(
     }
     let Some(session) = setup_session(&console, &headers) else {
         return problem(StatusCode::UNAUTHORIZED, "Sign in to set up an endpoint.");
+    };
+    let expected_revision = if method == Method::PUT {
+        let Some(revision) = headers
+            .get(header::IF_MATCH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix('"'))
+            .and_then(|value| value.strip_suffix('"'))
+            .filter(|value| {
+                value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        else {
+            return problem(
+                StatusCode::PRECONDITION_REQUIRED,
+                "Refresh endpoints before editing.",
+            );
+        };
+        if endpoint.provider != "local" || endpoint.enable_auto {
+            return invalid_endpoint_fields();
+        }
+        Some(revision.to_owned())
+    } else {
+        None
     };
     if endpoint.provider == "local" {
         let Some(base_url) = local_setup_url(&console, &endpoint.base_url) else {
@@ -947,10 +970,15 @@ async fn save_first_endpoint(
                 "Expired session",
             ));
         }
-        crate::first_endpoint::save(&console.app.path, &endpoint)
+        if let Some(revision) = expected_revision {
+            crate::first_endpoint::replace_local(&console.app.path, &endpoint, &revision)
+        } else {
+            crate::first_endpoint::save(&console.app.path, &endpoint)
+        }
     })
     .await;
     match saved {
+        Ok(Ok(())) if method == Method::PUT => StatusCode::NO_CONTENT.into_response(),
         Ok(Ok(())) => StatusCode::CREATED.into_response(),
         Ok(Err(error)) if error.kind() == io::ErrorKind::AlreadyExists => problem(
             StatusCode::CONFLICT,
@@ -1415,6 +1443,7 @@ pub(super) async fn from_env(
             "/dashboard/setup/endpoints",
             get(first_endpoint_status)
                 .post(save_first_endpoint)
+                .put(save_first_endpoint)
                 .delete(remove_endpoint),
         )
         .route(
