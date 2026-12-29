@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.1
+
+Changes since [`v0.5.0`](https://github.com/soulsteads/soulsteads-model-router/releases/tag/v0.5.0).
+
+### Packaging and installation
+
+- Fix native macOS release packaging for Intel and Apple silicon. Include the
+  complete upstream license notices for two already-pinned `objc2` dependencies,
+  with source and checksum verification; the dependency versions and Router's
+  routing behavior are unchanged.
+- Allow explicitly selected published prereleases to install a verified archive
+  for the current platform before all platform builds are available. Incomplete
+  prereleases require `jq`; the default install still selects the latest stable
+  release and requires its complete checksum manifest.
+- Clarify Linux compatibility and installation requirements. Native desktop GUI
+  qualification remains separate from the CLI release archives.
+
 ## 0.5.0 (prerelease)
 
 Changes since [`v0.4.0`](https://github.com/soulsteads/soulsteads-model-router/releases/tag/v0.4.0).
