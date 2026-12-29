@@ -9,53 +9,6 @@ on:
         required: true
   release:
     types: [published]
-  push:
-    branches: [main]
-    paths:
-      - '.gitmodules'
-      - 'platform'
-      - 'scripts/verify-platform-source.sh'
-      - .github/workflows/release.yml
-      - scripts/build-release-bundle.sh
-      - scripts/build-linux-bundle.sh
-      - scripts/build-deb.sh
-      - scripts/package-deb.py
-      - scripts/release-manifest.py
-      - scripts/platform_components.py
-      - vendor/soulsteads-platform/**
-      - NOTICE
-      - vendor/README.md
-      - tests/test_platform_components.py
-      - Cargo.toml
-      - Cargo.lock
-  pull_request:
-    paths:
-      - '.gitmodules'
-      - 'platform'
-      - 'scripts/verify-platform-source.sh'
-      - .github/workflows/release.yml
-      - scripts/build-linux-bundle.sh
-      - scripts/build-release-bundle.sh
-      - scripts/build-deb.sh
-      - scripts/package-deb.py
-      - scripts/release-manifest.py
-      - scripts/platform_components.py
-      - vendor/soulsteads-platform/**
-      - vendor/README.md
-      - tests/test_platform_components.py
-      - tests/test_debian_package.py
-      - 'tests/test_release_*.py'
-      - tests/release_request_logging.py
-      - tests/first_endpoint_setup.py
-      - tests/service_install_validation.py
-      - Cargo.toml
-      - Cargo.lock
-      - build.rs
-      - 'src/**'
-      - assets/**
-      - LICENSE
-      - NOTICE
-      - third_party/LiteLLM-LICENSE.txt
 
 permissions:
   contents: read

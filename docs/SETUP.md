@@ -11,6 +11,9 @@ model server, migrate an existing client, or replace another gateway.
 
 ## Choose an installation version
 
+Run the optional `bash install.sh` commands from a checkout of this
+repository. The standard installer needs no extra arguments.
+
 The root installer installs the latest stable release on supported Linux or
 macOS by default. It verifies the release's exact `SHA256SUMS` entry before
 extracting and checking the executable. Repeat the same install command to
@@ -26,8 +29,8 @@ To select a particular published numeric tag or build the official current
 source instead:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash -s -- --version v0.4.0
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash -s -- --source
+bash install.sh --version v0.4.0
+bash install.sh --source
 ```
 
 To try a published prerelease, use its exact tag with `--version`. If builds for other platforms are still pending, the installer needs `jq` to verify GitHub release metadata and install only the available, verified archive for your host. The default remains the latest stable release.
