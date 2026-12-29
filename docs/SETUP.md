@@ -13,9 +13,17 @@ model server, migrate an existing client, or replace another gateway.
 
 The root installer installs the latest stable release on supported Linux or
 macOS by default. It verifies the release's exact `SHA256SUMS` entry before
-extracting and checking the executable. It does not start a service or
-replace a different installed binary. To select a particular published
-numeric tag or build the official current source instead:
+extracting and checking the executable. Repeat the same install command to
+update an existing safe executable at `~/.soulsteads/bin/soulsteads-router`.
+An identical executable is left in place. The installer does not change your
+settings or ask you to enroll again. On Linux, it restarts only a matching,
+already running user service after replacing its executable; it never starts
+a stopped service. On macOS or for a service using a separate executable,
+restart it yourself if needed. If you selected a prerelease, use its exact
+tag again to keep it instead of returning to latest stable.
+
+To select a particular published numeric tag or build the official current
+source instead:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash -s -- --version v0.4.0
@@ -30,6 +38,9 @@ checks out the exact resolved official main commit, verifies its pinned
 Platform source, and uses the locked root `build.sh`. Neither path is a
 fallback for the other. Use `SOULSTEADS_BIN_DIR` to select an absolute
 user-owned installation directory if you need a separate source build.
+Source builds and custom installation directories refuse to overwrite a
+different executable. Selecting an older release changes the binary, not its
+stored data; use a compatible backup if you need to restore earlier state.
 
 ## Quickstart with a release binary
 
