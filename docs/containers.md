@@ -107,3 +107,18 @@ fresh disposable volume. Run the offline image smoke locally with:
 ```sh
 sh scripts/smoke-container.sh "$engine" "$image"
 ```
+
+### API-only mode
+
+Add `-e SOULSTEADS_WEB_UI=false` to the Router container, or pass
+`--no-web-ui` with the configuration path, to suppress the loopback dashboard
+and the separately configured operator console. The inference and authenticated
+status APIs remain available. Restart with the same policy volume to change modes.
+
+The image smoke uses host Python 3 and, on native Linux, host networking with
+a temporary loopback port and an unreachable local backend fixture. It checks
+UI-enabled and API-only starts against the same disposable policy volume:
+
+```sh
+sh scripts/smoke-container.sh "$engine" "$image"
+```
