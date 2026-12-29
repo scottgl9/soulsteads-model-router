@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI only: independently pinned, fresh trusted public source checkout.
-PLATFORM_COMMIT=97401055e9d67fb5f1f304e7b2b3f0b4ff388663
-PLATFORM_MANIFEST_SHA256=f5ae9ce7e7c4cec17adbce8a010206bbac764ea2de7a5c73fa4044a007511dd0
+PLATFORM_COMMIT=cf856c40882b6c1ef34a207733b09c1fd5e8143b
+PLATFORM_MANIFEST_SHA256=ca5de9d48fabda9587c19031cf26eccf1322f998d2abd0626ef6faf5cda96944
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
