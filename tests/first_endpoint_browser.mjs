@@ -21,7 +21,9 @@ try {
   await page.getByLabel("Sign-in method").selectOption("password");
   await page.getByLabel("Username").fill(fixture.username);
   await page.getByLabel("Password", { exact: true }).fill(fixture.password);
+  const endpointReady = page.waitForResponse(response => response.url() === path && response.request().method() === "GET" && response.ok());
   await page.getByRole("button", { name: phase === "save" ? "Create account" : "Sign in", exact: true }).click();
+  await endpointReady;
 
   const nav = page.getByRole("navigation", {name:"Dashboard sections"});
   async function chooseSection(name) {
@@ -42,6 +44,10 @@ try {
   const status = panel.locator("#first-endpoint-status");
   const checkStatus = panel.locator("#first-endpoint-discovery-status");
   const remove = button(`Remove ${endpoint.alias}`);
+  const aliasField = panel.getByLabel("Model alias");
+  const firstStatus = await (await page.request.get(path)).json();
+  assert.equal(firstStatus.first_alias, phase === "save" ? (fixture.preferred_alias ?? null) : null,
+    "preference is exposed only while the managed configuration is empty");
   if (phase === "save") {
     // Empty first run opens the endpoint setup directly; the same section
     // can also be reached deliberately through the compact navigation.
@@ -115,6 +121,14 @@ try {
     assert.ok(await button("Save endpoint").isDisabled());
     await model.selectOption(second);
     assert.equal(await context.inputValue(), "");
+    assert.equal(await aliasField.inputValue(), fixture.preferred_alias ?? second,
+      "the optional first alias applies only to the first local endpoint");
+    await aliasField.fill("operator-choice");
+    await model.selectOption(endpoint.model);
+    assert.equal(await aliasField.inputValue(), "operator-choice", "do not overwrite an operator edit");
+    await aliasField.fill("");
+    await model.selectOption(second);
+    assert.equal(await aliasField.inputValue(), fixture.preferred_alias ?? second);
     await model.selectOption(endpoint.model);
     assert.equal(await context.inputValue(), String(endpoint.context_limit));
     // A prior model's reported maximum must never carry over to an unlabeled
@@ -203,6 +217,16 @@ try {
     await page.getByText(endpoint.alias, { exact: true }).first().waitFor();
     await remove.waitFor();
     await panel.getByText(/match the running configuration/i).waitFor();
+    // A configured Router must use its normal model-derived suggestion even
+    // when the optional first-run environment preference is still present.
+    await url.fill(endpoint.base_url);
+    await page.route(discovery, route => route.fulfill({ json: { live: true, healthy: true,
+      models: [{ id: "configured-fixture-model", context_limit: 8192 }] } }));
+    await button("Check live models").click();
+    await page.waitForFunction(() => document.getElementById("first-endpoint-alias").value === "configured-fixture-model");
+    assert.equal(await aliasField.inputValue(), "configured-fixture-model");
+    await page.unroute(discovery);
+    await url.fill("");
     await panel.getByRole("heading", { name: "Connect a local client" }).waitFor();
     assert.equal(await panel.locator("#first-endpoint-client-url").textContent(), fixture.client_base_url);
     assert.equal(await panel.getByText(/restart required/i).count(), 0);

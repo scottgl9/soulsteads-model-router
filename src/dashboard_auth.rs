@@ -49,6 +49,7 @@ struct Console {
     storage_worker: Semaphore,
     direct_cookie: bool,
     first_endpoint: bool,
+    first_alias: Option<String>,
     local_registration: Option<crate::local_registration::Registration>,
     endpoint_checks: Semaphore,
     manager_origin: Option<String>,
@@ -607,16 +608,24 @@ async fn first_endpoint_status(State(console): State<Shared>, headers: HeaderMap
     let runtime = console.app.current();
     let client_base_url = format!("http://127.0.0.1:{}/v1", runtime.policy.config.port);
     let active_auto = active_setup_auto(&runtime);
+    let active_config_empty =
+        runtime.policy.config.routes.is_empty() && runtime.policy.config.aliases.is_empty();
     match tokio::task::spawn_blocking(move || {
         crate::first_endpoint::setup_status(&path, &runtime.policy)
     })
     .await
     {
-        Ok(Ok((endpoints, pending_restart, auto))) => Json(
-            json!({"can_save": true, "endpoints": endpoints, "pending_restart": pending_restart,
-                   "client_base_url": client_base_url, "auto": auto, "active_auto": active_auto}),
-        )
-        .into_response(),
+        Ok(Ok((endpoints, pending_restart, auto))) => {
+            let first_alias = (active_config_empty && endpoints.is_empty())
+                .then_some(console.first_alias.as_deref())
+                .flatten();
+            Json(
+                json!({"can_save": true, "endpoints": endpoints, "pending_restart": pending_restart,
+                   "client_base_url": client_base_url, "auto": auto, "active_auto": active_auto,
+                   "first_alias": first_alias}),
+            )
+            .into_response()
+        }
         _ => Json(json!({"can_save": false, "endpoints": []})).into_response(),
     }
 }
@@ -1317,6 +1326,15 @@ pub(super) async fn from_env(
         && manager_origin.is_none()
         && routing_review.is_none()
         && crate::first_endpoint::available(&app.path).unwrap_or(false);
+    let active_config_empty = {
+        let runtime = app.current();
+        runtime.policy.config.routes.is_empty() && runtime.policy.config.aliases.is_empty()
+    };
+    let first_alias = if first_endpoint && active_config_empty {
+        first_alias_preference(env::var("SOULSTEADS_ROUTER_FIRST_ALIAS"))?
+    } else {
+        None
+    };
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = TcpListener::bind(address).await?;
     if manager_origin.is_some() {
@@ -1351,6 +1369,7 @@ pub(super) async fn from_env(
         storage_worker: Semaphore::new(1),
         direct_cookie,
         first_endpoint,
+        first_alias,
         local_registration,
         endpoint_checks: Semaphore::new(ENDPOINT_CHECK_LIMIT),
         manager_origin,
@@ -1438,6 +1457,49 @@ pub(super) async fn from_env(
         router,
         launch,
     }))
+}
+
+fn first_alias_preference(value: Result<String, env::VarError>) -> io::Result<Option<String>> {
+    match value {
+        Err(env::VarError::NotPresent) => Ok(None),
+        Ok(alias)
+            if alias != "auto"
+                && alias.len() <= 58
+                && alias
+                    .bytes()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && alias.bytes().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || b"-_".contains(&c)
+                }) =>
+        {
+            Ok(Some(alias))
+        }
+        _ => Err(io::Error::other(
+            "SOULSTEADS_ROUTER_FIRST_ALIAS must be a lowercase alias of 1 to 58 letters, digits, hyphens or underscores, excluding auto",
+        )),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn first_alias_preference_accepts_only_usable_aliases() {
+    assert_eq!(
+        first_alias_preference(Err(env::VarError::NotPresent)).unwrap(),
+        None
+    );
+    assert_eq!(
+        first_alias_preference(Ok("local-chat".into()))
+            .unwrap()
+            .as_deref(),
+        Some("local-chat")
+    );
+    for invalid in ["", "auto", "Bad", "-bad", "a.b", &"a".repeat(59)] {
+        assert!(
+            first_alias_preference(Ok(invalid.into())).is_err(),
+            "{invalid}"
+        );
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -2085,7 +2085,9 @@
       const limit = option?.dataset.context;
       context.value = limit || "";
       if (model.value && (!alias.value || alias.value === suggestion)) {
-        suggestion = model.value.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 58) || "local-chat";
+        suggestion = !openai() && snapshot?.endpoints.length === 0 && typeof snapshot.first_alias === "string"
+          ? snapshot.first_alias
+          : model.value.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 58) || "local-chat";
         alias.value = suggestion;
       }
       discoveryMessage.textContent = !model.value ? "Choose a listed model to continue."
