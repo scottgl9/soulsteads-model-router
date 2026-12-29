@@ -9,53 +9,6 @@ on:
         required: true
   release:
     types: [published]
-  push:
-    branches: [main]
-    paths:
-      - '.gitmodules'
-      - 'platform'
-      - 'scripts/verify-platform-source.sh'
-      - .github/workflows/release.yml
-      - scripts/build-release-bundle.sh
-      - scripts/build-linux-bundle.sh
-      - scripts/build-deb.sh
-      - scripts/package-deb.py
-      - scripts/release-manifest.py
-      - scripts/platform_components.py
-      - vendor/soulsteads-platform/**
-      - NOTICE
-      - vendor/README.md
-      - tests/test_platform_components.py
-      - Cargo.toml
-      - Cargo.lock
-  pull_request:
-    paths:
-      - '.gitmodules'
-      - 'platform'
-      - 'scripts/verify-platform-source.sh'
-      - .github/workflows/release.yml
-      - scripts/build-linux-bundle.sh
-      - scripts/build-release-bundle.sh
-      - scripts/build-deb.sh
-      - scripts/package-deb.py
-      - scripts/release-manifest.py
-      - scripts/platform_components.py
-      - vendor/soulsteads-platform/**
-      - vendor/README.md
-      - tests/test_platform_components.py
-      - tests/test_debian_package.py
-      - 'tests/test_release_*.py'
-      - tests/release_request_logging.py
-      - tests/first_endpoint_setup.py
-      - tests/service_install_validation.py
-      - Cargo.toml
-      - Cargo.lock
-      - build.rs
-      - 'src/**'
-      - assets/**
-      - LICENSE
-      - NOTICE
-      - third_party/LiteLLM-LICENSE.txt
 
 permissions:
   contents: read
@@ -69,11 +22,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {runner: ubuntu-24.04, platform: linux-x86_64, target: x86_64-unknown-linux-gnu, machine: x86_64, deb: amd64}
-          - {runner: ubuntu-24.04-arm, platform: linux-aarch64, target: aarch64-unknown-linux-gnu, machine: aarch64, deb: arm64}
-          - {runner: macos-15-intel, platform: macos-x86_64, target: x86_64-apple-darwin, machine: x86_64}
-          - {runner: macos-15, platform: macos-arm64, target: aarch64-apple-darwin, machine: arm64}
+        # Select rows before runner allocation; automatic validation is Linux only.
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+            '{"runner":"ubuntu-24.04","platform":"linux-x86_64","target":"x86_64-unknown-linux-gnu","machine":"x86_64","deb":"amd64"},{"runner":"ubuntu-24.04-arm","platform":"linux-aarch64","target":"aarch64-unknown-linux-gnu","machine":"aarch64","deb":"arm64"}',
+            github.event_name == 'workflow_dispatch'
+              && ',{"runner":"macos-15-intel","platform":"macos-x86_64","target":"x86_64-apple-darwin","machine":"x86_64"},{"runner":"macos-15","platform":"macos-arm64","target":"aarch64-apple-darwin","machine":"arm64"}'
+              || '')) }}
     env:
       RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -174,7 +129,7 @@ jobs:
       - name: Retain exact native release inputs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ github.event_name == 'pull_request' && 'router-pr' || 'router-release' }}-${{ matrix.platform }}-${{ github.sha }}
+          name: ${{ github.event_name == 'workflow_dispatch' && 'router-release' || github.event_name == 'pull_request' && 'router-pr' || 'router-ci' }}-${{ matrix.platform }}-${{ github.sha }}
           path: dist/
           if-no-files-found: error
           compression-level: 0

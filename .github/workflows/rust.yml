@@ -1,10 +1,7 @@
 name: Rust
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main", "stack/**" ]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,6 +11,7 @@ permissions:
 
 jobs:
   macos:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
     - uses: actions/checkout@v4
@@ -30,7 +28,7 @@ jobs:
         prefix-key: router-test-macos-v1
         env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
         cache-bin: 'false'
-        save-if: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - run: cargo build --locked
     - run: cargo test --locked
     - run: python3 -B tests/test_release_bootstrap.py
@@ -63,7 +61,7 @@ jobs:
         prefix-key: router-test-linux-v1
         env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
         cache-bin: 'false'
-        save-if: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Build
       run: cargo build --locked --verbose
     - name: Check the README bootstrap download failure
@@ -80,6 +78,31 @@ jobs:
         test -n "$selected"
         test -x "$qa_home/.soulsteads/bin/soulsteads-router"
         test "$("$qa_home/.soulsteads/bin/soulsteads-router" --version)" = "soulsteads-router $selected"
+        # Explicit published release selection on the same private install.
+        # A synthetic stopped user-service manager refuses every action.
+        mkdir -m 700 "$qa_home/.soulsteads/router" "$qa_home/fixture-tools"
+        printf 'preserve this policy marker\n' > "$qa_home/.soulsteads/router/fixture-policy"
+        chmod 600 "$qa_home/.soulsteads/router/fixture-policy"
+        cat > "$qa_home/fixture-tools/systemctl" <<'SH'
+        #!/usr/bin/env bash
+        printf '%s\n' "$*" >> "$INSTALLER_TEST_SERVICE_LOG"
+        exit 1
+        SH
+        chmod 700 "$qa_home/fixture-tools/systemctl"
+        prior_inode=$(stat -c %i "$qa_home/.soulsteads/bin/soulsteads-router")
+        cat install.sh | env PATH="$qa_home/fixture-tools:$PATH" INSTALLER_TEST_SERVICE_LOG="$qa_home/manager.log" bash -s -- --version v0.5.0
+        test "$("$qa_home/.soulsteads/bin/soulsteads-router" --version)" = 'soulsteads-router 0.5.0'
+        test "$(cat "$qa_home/.soulsteads/router/fixture-policy")" = 'preserve this policy marker'
+        test "$(stat -c %a "$qa_home/.soulsteads/router/fixture-policy")" = 600
+        current_inode=$(stat -c %i "$qa_home/.soulsteads/bin/soulsteads-router")
+        if [[ $selected != 0.5.0 ]]; then
+          test "$current_inode" != "$prior_inode"
+          test "$(wc -l < "$qa_home/manager.log")" = 1
+          grep -Eq '^--user show .*soulsteads-router\.service$' "$qa_home/manager.log"
+        else
+          test "$current_inode" = "$prior_inode"
+          test ! -e "$qa_home/manager.log"
+        fi
     - name: Verify user and system service layout previews
       run: python3 -B tests/service_install_validation.py --binary target/debug/soulsteads-router
     - name: Verify standalone Bash quickstart

@@ -20,6 +20,6 @@ The router accepts only canonical PCM WAV: one channel, 16 kHz, signed 16-bit li
 
 Use [the loopback example](../config/embeddinggemma2.loopback.example.yaml) as a separate config. Provide its dedicated private key file and grant only the prototype alias. Start [the prototype backend](../deploy/embeddinggemma2_sidecar.py) with the local checkpoint directory and `--port 14812`, then start the router with the separate config. No production config changes are needed.
 
-The backend was tested on Python 3.14 with CPU builds of PyTorch 2.12.1 and torchvision 0.27.1, Sentence Transformers 6.3.0, and Transformers 5.27.0. Use the [pinned EmbeddingGemma 2 checkpoint](https://huggingface.co/google/embeddinggemma-2/tree/f9972ac22e696a105c482202646979e33e4b5a1e). The checkpoint's combined processor needs torchvision at startup even when embedding only text and audio.
+The backend was tested on Python 3.14 with CPU builds of PyTorch 2.12.1 and torchvision 0.27.1, Sentence Transformers 6.3.0, and Transformers 5.27.0. Use the [pinned EmbeddingGemma 2 checkpoint](https://huggingface.co/google/embeddinggemma-2/tree/f9972ac22e69). The checkpoint's combined processor needs torchvision at startup even when embedding only text and audio.
 
 The router requires one managed, loopback embedding route per audio alias. There is no fallback to a different model. Keep these 768-dimensional vectors in a separate index keyed to the checkpoint revision, preprocessing, and output dimension. Do not mix them with existing Qwen or Hindsight embeddings.

@@ -4,7 +4,7 @@
 
 英語版 README が正本です。相違がある場合は英語版を確認してください。この翻訳は製品 UI の多言語対応を意味するものではありません。
 
-<!-- English source: README.md at cacafd2832f7e3f8dcfc28d0d3183d1b639a7b41 (blob 293742802eb097ae91df6a2386b7aedc69194aa7). -->
+<!-- English source: README.md at cacafd2832f7 (blob 293742802eb0). -->
 
 ![Model Router — 複数のモデルに一つのエンドポイント。](assets/masthead.svg)
 
