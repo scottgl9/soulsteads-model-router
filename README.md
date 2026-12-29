@@ -24,9 +24,20 @@ Model Router gives OpenAI-compatible clients a stable endpoint and model names y
 
 The visual editor in current source (not the published v0.4.0 package) lets you see which requests go to which models, reorder rules, change targets, and preview the selection order. Validate a draft before exporting it; validating does not change the running router.
 
+![Animated demo of the Router’s visual editor moving the tool-request rule ahead of the image rule](docs/images/routing-editor-demo.gif)
+
+*Recorded from source (`82cd7c2`) with synthetic aliases and endpoints. Moving the rule changes only the draft, not the running policy.*
+
+<details>
+<summary>Static routing editor screenshot</summary>
+
 ![Visual routing editor showing ordered rules, their target models, and a local decision model](docs/images/routing-editor.png)
 
-*Actual Router dashboard from current source (`3924f68`), using disposable example aliases. The visual editor is not included in the published v0.4.0 package.* [See the routing flow preview](docs/images/routing-flow.png) · [Routing guide](docs/ROUTING.md)
+*Dashboard screenshot from source build `3924f68`, using disposable example aliases.*
+
+</details>
+
+[See the routing flow preview](docs/images/routing-flow.png) · [Routing guide](docs/ROUTING.md)
 
 ## What you can do
 
