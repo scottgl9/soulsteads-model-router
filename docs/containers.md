@@ -77,11 +77,52 @@ maintain the access controls in [Setup](SETUP.md). Soulsteads Router does not pr
 ```
 
 The `status` command can report backend health; it is not proof of inference.
-After the backend is ready, follow the [authenticated client check](SETUP.md#4-check-from-another-terminal).
+For this manually prepared policy, the loopback read-only dashboard is at
+<http://127.0.0.1:4011/dashboard>. Connect with the operator key from the
+volume. It is separate from the optional account-based operator console and
+does not edit the policy. After the backend is ready, follow the [authenticated client check](SETUP.md#4-check-from-another-terminal).
 For that check, the operator can copy `/data/operator.key` into a mode-`0700`
 host directory outside the checkout using the engine's `cp`, restrict the
 copied file to mode `0600`, and set `SOULSTEADS_ROUTER_KEY_FILE` to it. Use scoped client
 keys for regular traffic, not the operator key.
+
+## Start with the guided endpoint UI
+
+For a **new**, separate installation, the managed first-endpoint setup can
+create the policy instead of the manual policy preparation above. It requires
+native Linux host networking and a real local model endpoint; sharing the host
+network also exposes host loopback services to the container, so use only a
+trusted image and workload. Check that ports 4011 and 4012 are free. This is an
+alternative recipe with its own new volume, not an upgrade of an existing one.
+
+```sh
+"$engine" volume create soulsteads-router-first-run-data
+"$engine" run --rm --network none -v soulsteads-router-first-run-data:/data \
+  "$image" setup init /data/router --port 4011
+"$engine" run -d --name soulsteads-router-first-run --network host \
+  -v soulsteads-router-first-run-data:/data \
+  -e SOULSTEADS_ROUTER_DASHBOARD_PORT=4012 \
+  -e SOULSTEADS_ROUTER_DASHBOARD_STATE_DIR=/data/router/dashboard \
+  -e SOULSTEADS_ROUTER_FIRST_ENDPOINT=1 \
+  -e SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE=1 \
+  "$image" /data/router/config.yaml
+```
+
+Open <http://127.0.0.1:4012/dashboard>. Copy the one-time setup code from
+`/data/router/dashboard/setup-code` into a new mode-`0700` host directory with
+`"$engine" cp`, keep the copied file mode `0600`, and use it privately to create
+an operator sign-in. The console account is separate from inference keys. In
+**Model endpoints**, check a reachable local server's live models, select one,
+review its alias and tested context limit, then save. Restart the same container
+after saving. Copy `/data/router/client.key` privately from the retained volume
+for the [authenticated client check](SETUP.md#4-check-from-another-terminal);
+verify a real response instead of relying only on route health.
+
+A suite can optionally add `-e SOULSTEADS_ROUTER_FIRST_ALIAS=local-chat` before
+the image name to suggest its desired client alias for the first local endpoint.
+The operator can change the suggestion. The option does not overwrite existing
+routes or apply to cloud endpoints. See [Operator console](OPERATOR-CONSOLE.md)
+for sign-in modes, limitations, recovery and private remote access.
 
 ## Retain state and provenance
 
