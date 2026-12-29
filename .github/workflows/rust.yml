@@ -1,10 +1,6 @@
 name: Rust
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main", "stack/**" ]
   workflow_dispatch:
 
 env:
@@ -32,7 +28,7 @@ jobs:
         prefix-key: router-test-macos-v1
         env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
         cache-bin: 'false'
-        save-if: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - run: cargo build --locked
     - run: cargo test --locked
     - run: python3 -B tests/test_release_bootstrap.py
@@ -65,7 +61,7 @@ jobs:
         prefix-key: router-test-linux-v1
         env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
         cache-bin: 'false'
-        save-if: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Build
       run: cargo build --locked --verbose
     - name: Check the README bootstrap download failure

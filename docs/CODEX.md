@@ -187,7 +187,7 @@ entitlement and live provider acceptance remain untested.
 
 Device/token/header/Responses behavior is translated from the non-enterprise
 LiteLLM ChatGPT provider at immutable revision
-`978b4d1e4e91cdaaab2e16fbd02d855439e143c1`:
+`978b4d1e4e91`:
 `litellm/llms/chatgpt/{authenticator.py,common_utils.py,responses/transformation.py}`.
 These files are MIT-licensed; the complete notice is retained in
 `third_party/LiteLLM-LICENSE.txt`. No enterprise code or runtime is included.

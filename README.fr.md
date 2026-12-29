@@ -4,7 +4,7 @@
 
 Le README anglais fait foi ; en cas de divergence, consultez l’original. Cette traduction n’implique pas une localisation de l’interface du produit.
 
-<!-- English source: README.md at cacafd2832f7e3f8dcfc28d0d3183d1b639a7b41 (blob 293742802eb097ae91df6a2386b7aedc69194aa7). -->
+<!-- English source: README.md at cacafd2832f7 (blob 293742802eb0). -->
 
 ![Model Router – Un seul point d’accès pour vos modèles.](assets/masthead.svg)
 

@@ -2,17 +2,17 @@
 
 This source bundle contains Python packaging helpers, Rust modules compiled
 into the binary, and settings storage console assets. The vendored files are exact committed public source from
-[Platform 9740105](https://github.com/soulsteads/soulsteads-platform/tree/97401055e9d67fb5f1f304e7b2b3f0b4ff388663),
+[Platform 9740105](https://github.com/soulsteads/soulsteads-platform/tree/97401055e9d6),
 under Apache-2.0 (see the repository LICENSE and NOTICE).
 
 The exact reviewed manifest SHA-256 is
-f5ae9ce7e7c4cec17adbce8a010206bbac764ea2de7a5c73fa4044a007511dd0.
+f5ae9ce7e7c4….
 The scripts verify the independent pin and all selected component hashes
 before using the fixed local helper filenames. Existing native artifact
 policy and qualification remain product-owned.
 
 For a reviewed pin update, use the immutable
-[Platform exporter 9740105](https://github.com/soulsteads/soulsteads-platform/blob/97401055e9d67fb5f1f304e7b2b3f0b4ff388663/tooling/component_bundle.py)
+[Platform exporter 9740105](https://github.com/soulsteads/soulsteads-platform/blob/97401055e9d6/tooling/component_bundle.py)
 from a trusted local checkout. Use the component selection from
 `scripts/verify-platform-source.sh` and a new output directory. Independently review the
 source commit, generated manifest pin and component identities. Update
@@ -41,9 +41,11 @@ The optional `rust-local-registration` module handles the private, one-use deskt
 ## Generated root installer
 
 The self-contained Bash `install.sh` is generated from the reviewed public
-Platform commit `147755eab640fb8271acab05cb8f6dd97f81062c`, independently
+Platform commit `147755eab640`, independently
 of the product runtime gitlink. From a trusted checkout of that exact
 Platform commit, run `python3 -B tooling/installer/generate_dynamic.py router
 --check /absolute/path/to/router/install.sh` to reproduce and compare it.
 The product source verifier also checks the reviewed generated script's
 SHA-256. No Python is required to run the installer.
+
+[Full verification digests](../verification-digests.tsv) are indexed by the prefixes shown here.
