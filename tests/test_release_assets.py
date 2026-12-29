@@ -1,7 +1,9 @@
 """Exercise the exact artifact manifest code with local files and read-only stubs."""
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -204,10 +206,42 @@ assert stat.S_IMODE((root / "smoke.key").stat().st_mode) == 0o600
                        check=True, capture_output=True, timeout=15)
         self.assertEqual(list(scratch.iterdir()), [bundle])
 
+    def test_release_platforms_are_selected_before_runner_allocation(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        matrix = workflow.split("\n      matrix:\n", 1)[1].split("\n    env:", 1)[0]
+        # Validate the actual folded expression, not the presence of runner names.
+        # GitHub formats the two JSON fragments before expanding the matrix.
+        expression = matrix.split("        include: >-\n", 1)[1]
+        match = re.fullmatch(
+            r"\s*\$\{\{\s*fromJSON\(format\('\[\{0\}\{1\}\]',\s*"
+            r"'([^']+)',\s*github\.event_name == 'workflow_dispatch'\s*"
+            r"&& '([^']+)'\s*\|\| ''\)\)\s*\}\}\s*",
+            expression,
+        )
+        self.assertIsNotNone(match, "Release matrix must select the macOS suffix only on manual dispatch")
+        linux, manual_suffix = match.groups()
+        expected_linux = [
+            {"runner": "ubuntu-24.04", "platform": "linux-x86_64", "target": "x86_64-unknown-linux-gnu",
+             "machine": "x86_64", "deb": "amd64"},
+            {"runner": "ubuntu-24.04-arm", "platform": "linux-aarch64", "target": "aarch64-unknown-linux-gnu",
+             "machine": "aarch64", "deb": "arm64"},
+        ]
+        expected_macos = [
+            {"runner": "macos-15-intel", "platform": "macos-x86_64", "target": "x86_64-apple-darwin",
+             "machine": "x86_64"},
+            {"runner": "macos-15", "platform": "macos-arm64", "target": "aarch64-apple-darwin",
+             "machine": "arm64"},
+        ]
+        for event in ("push", "pull_request", "workflow_dispatch"):
+            with self.subTest(event=event):
+                manual = event == "workflow_dispatch"
+                rows = json.loads("[" + linux + (manual_suffix if manual else "") + "]")
+                self.assertEqual(rows, expected_linux + (expected_macos if manual else []))
+        self.assertIn("  build:\n    if: github.event_name != 'release'\n", workflow)
+        self.assertIn("  verify-published:\n    if: github.event_name == 'release'", workflow)
+
     def test_actions_only_packages_before_release(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "macos-15"):
-            self.assertIn(f"runner: {runner},", workflow)
         self.assertIn("scripts/build-linux-bundle.sh", workflow)
         self.assertIn("contents: read", workflow)
         self.assertNotIn("contents: write", workflow)
