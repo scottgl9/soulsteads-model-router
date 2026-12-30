@@ -77,6 +77,8 @@ mod key_manager;
 mod layout;
 mod status;
 mod status_cli;
+#[cfg(test)]
+mod team_catalog;
 
 mod audio_api;
 mod embedding_context;
