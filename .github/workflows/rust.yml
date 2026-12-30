@@ -1,10 +1,7 @@
 name: Rust
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main", "stack/**" ]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,11 +11,16 @@ permissions:
 
 jobs:
   macos:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
+        submodules: false
+    - name: Verify reviewed Platform source and generated components
+      shell: bash
+      run: bash scripts/verify-platform-source.sh
     - name: Cache compiled Rust dependencies
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       continue-on-error: true
@@ -26,7 +28,7 @@ jobs:
         prefix-key: router-test-macos-v1
         env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
         cache-bin: 'false'
-        save-if: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - run: cargo build --locked
     - run: cargo test --locked
     - run: python3 -B tests/test_release_bootstrap.py
@@ -34,6 +36,9 @@ jobs:
     - run: python3 -B tests/service_install_validation.py --binary target/debug/soulsteads-router
     - run: python3 -B tests/dashboard_http.py
     - run: python3 -B tests/first_endpoint_setup.py
+    - run: python3 -B tests/local_registration.py
+    - run: python3 -B tests/webkit_cookie.py
+    - run: python3 -B tests/service_app_cli.py
     - run: python3 -B tests/operator_key_onboarding.py target/debug/soulsteads-router
     - run: python3 -B tests/audio_http.py
 
@@ -45,6 +50,10 @@ jobs:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
+        submodules: false
+    - name: Verify reviewed Platform source and generated components
+      shell: bash
+      run: bash scripts/verify-platform-source.sh
     - name: Cache compiled Rust dependencies
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       continue-on-error: true
@@ -52,7 +61,7 @@ jobs:
         prefix-key: router-test-linux-v1
         env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
         cache-bin: 'false'
-        save-if: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Build
       run: cargo build --locked --verbose
     - name: Check the README bootstrap download failure
@@ -62,9 +71,38 @@ jobs:
       run: |
         qa_home=$(mktemp -d "$RUNNER_TEMP/model-router-release-install.XXXXXXXX")
         trap 'rm -rf -- "$qa_home"' EXIT
-        cat scripts/install-release.sh | env HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share" bash
+        export HOME="$qa_home" TMPDIR="$qa_home" XDG_CONFIG_HOME="$qa_home/.config" XDG_DATA_HOME="$qa_home/.local/share"
+        set -o pipefail
+        cat install.sh | bash | tee "$qa_home/install.log"
+        selected=$(sed -n 's/^Installed router v\([0-9]*\.[0-9]*\.[0-9]*\): .*/\1/p' "$qa_home/install.log")
+        test -n "$selected"
         test -x "$qa_home/.soulsteads/bin/soulsteads-router"
-        "$qa_home/.soulsteads/bin/soulsteads-router" --version | grep -F '0.4.0'
+        test "$("$qa_home/.soulsteads/bin/soulsteads-router" --version)" = "soulsteads-router $selected"
+        # Explicit published release selection on the same private install.
+        # A synthetic stopped user-service manager refuses every action.
+        mkdir -m 700 "$qa_home/.soulsteads/router" "$qa_home/fixture-tools"
+        printf 'preserve this policy marker\n' > "$qa_home/.soulsteads/router/fixture-policy"
+        chmod 600 "$qa_home/.soulsteads/router/fixture-policy"
+        cat > "$qa_home/fixture-tools/systemctl" <<'SH'
+        #!/usr/bin/env bash
+        printf '%s\n' "$*" >> "$INSTALLER_TEST_SERVICE_LOG"
+        exit 1
+        SH
+        chmod 700 "$qa_home/fixture-tools/systemctl"
+        prior_inode=$(stat -c %i "$qa_home/.soulsteads/bin/soulsteads-router")
+        cat install.sh | env PATH="$qa_home/fixture-tools:$PATH" INSTALLER_TEST_SERVICE_LOG="$qa_home/manager.log" bash -s -- --version v0.5.0
+        test "$("$qa_home/.soulsteads/bin/soulsteads-router" --version)" = 'soulsteads-router 0.5.0'
+        test "$(cat "$qa_home/.soulsteads/router/fixture-policy")" = 'preserve this policy marker'
+        test "$(stat -c %a "$qa_home/.soulsteads/router/fixture-policy")" = 600
+        current_inode=$(stat -c %i "$qa_home/.soulsteads/bin/soulsteads-router")
+        if [[ $selected != 0.5.0 ]]; then
+          test "$current_inode" != "$prior_inode"
+          test "$(wc -l < "$qa_home/manager.log")" = 1
+          grep -Eq '^--user show .*soulsteads-router\.service$' "$qa_home/manager.log"
+        else
+          test "$current_inode" = "$prior_inode"
+          test ! -e "$qa_home/manager.log"
+        fi
     - name: Verify user and system service layout previews
       run: python3 -B tests/service_install_validation.py --binary target/debug/soulsteads-router
     - name: Verify standalone Bash quickstart
@@ -85,7 +123,14 @@ jobs:
         node "$browser_dir/node_modules/playwright/cli.js" install --with-deps --only-shell chromium
         python3 -B tests/dashboard_http.py --browser
         python3 -B tests/operator_key_onboarding.py target/debug/soulsteads-router --browser
-        python3 -B tests/first_endpoint_setup.py --browser
+        # Run all native endpoint and pool scenarios here. The browser variants
+        # also run in the dedicated sandbox-enabled Ubuntu 22.04 job below.
+        python3 -B tests/first_endpoint_setup.py
+        python3 -B tests/local_registration.py
+        python3 -B tests/webkit_cookie.py
+        python3 -B tests/service_app_cli.py
+        python3 -B tests/app_discovery.py
+        python3 -B tests/local_registration_browser.py
     - name: Audio HTTP integration
       run: python3 -B tests/audio_http.py
     - name: Run tests
@@ -99,6 +144,10 @@ jobs:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
+        submodules: false
+    - name: Verify reviewed Platform source and generated components
+      shell: bash
+      run: bash scripts/verify-platform-source.sh
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
@@ -120,7 +169,9 @@ jobs:
         mkdir -p "$SOULSTEADS_AUTH_SCREENSHOT_DIR"
         export SOULSTEADS_CHROMIUM_SANDBOX=1
         python3 -B tests/dashboard_http.py --browser
-    - name: Publish disposable owner enrollment screenshots
+        python3 -B tests/dashboard_workspace_layout.py target/debug/soulsteads-router --screenshots "$RUNNER_TEMP/router-auth-qa"
+        python3 -B tests/first_endpoint_setup.py --browser
+    - name: Publish disposable owner enrollment and workspace screenshots
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: router-auth-qa

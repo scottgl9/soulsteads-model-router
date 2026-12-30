@@ -215,37 +215,50 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
             "expected_model_present",
         )
     }
-    let health_url = format!("{}{}", base.trim_end_matches("/v1"), route.health_path);
-    let started = Instant::now();
-    let (healthy, outcome, http_status) = match runtime.probes.get(health_url).send().await {
-        Ok(r) => (
-            r.status().is_success(),
-            if r.status().is_success() {
-                "success"
-            } else {
-                "http_error"
-            },
-            Some(r.status().as_u16()),
-        ),
-        Err(e) => (
-            false,
-            if e.is_timeout() {
-                "timeout"
-            } else {
-                "transport_error"
-            },
-            None,
-        ),
-    };
-    record_probe(&runtime, idx, "readiness", outcome, http_status, started);
-    if !healthy {
-        let mut observations = runtime.observations.lock().unwrap();
-        observations[idx].served = None;
-        observations[idx].qualified = None;
-        observations[idx].invalidation_epoch = observations[idx].invalidation_epoch.wrapping_add(1);
-        drop(observations);
-        set_status(&runtime, idx, RouteStatus::Reachable, "readiness_failed");
-        return RefreshOutcome::Finished;
+    if route.kind == RouteKind::Cloud {
+        // Authenticated /v1/models above is the readiness check; OpenAI has no /health.
+        record_probe(
+            &runtime,
+            idx,
+            "readiness",
+            "success",
+            http_status,
+            Instant::now(),
+        );
+    } else {
+        let health_url = format!("{}{}", base.trim_end_matches("/v1"), route.health_path);
+        let started = Instant::now();
+        let (healthy, outcome, http_status) = match runtime.probes.get(health_url).send().await {
+            Ok(r) => (
+                r.status().is_success(),
+                if r.status().is_success() {
+                    "success"
+                } else {
+                    "http_error"
+                },
+                Some(r.status().as_u16()),
+            ),
+            Err(e) => (
+                false,
+                if e.is_timeout() {
+                    "timeout"
+                } else {
+                    "transport_error"
+                },
+                None,
+            ),
+        };
+        record_probe(&runtime, idx, "readiness", outcome, http_status, started);
+        if !healthy {
+            let mut observations = runtime.observations.lock().unwrap();
+            observations[idx].served = None;
+            observations[idx].qualified = None;
+            observations[idx].invalidation_epoch =
+                observations[idx].invalidation_epoch.wrapping_add(1);
+            drop(observations);
+            set_status(&runtime, idx, RouteStatus::Reachable, "readiness_failed");
+            return RefreshOutcome::Finished;
+        }
     }
     let recent = {
         let observations = runtime.observations.lock().unwrap();
@@ -281,9 +294,39 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
         return RefreshOutcome::Busy;
     };
     let epoch = runtime.observations.lock().unwrap()[idx].invalidation_epoch;
+    if route.kind == RouteKind::Cloud {
+        // The authenticated model listing above proves the credential and the
+        // model. A completion probe would be billed on every refresh, even when
+        // nothing routes here, so cloud routes are never sent one.
+        let mut observations = runtime.observations.lock().unwrap();
+        if observations[idx].invalidation_epoch == epoch {
+            let now = Instant::now();
+            observations[idx].last_probe = Some(ProbeDiagnostic {
+                stage: "serving",
+                outcome: "success",
+                http_status,
+                latency_ms: 0,
+                at: now,
+            });
+            observations[idx].qualified = Some(now);
+            observations[idx].last_successful_qualification = Some(now);
+            observations[idx].served = Some(now);
+            observations[idx].failures = 0;
+            observations[idx].cooldown_until = None;
+            observations[idx].status = RouteStatus::Serving;
+        }
+        return RefreshOutcome::Finished;
+    }
     // A bounded fixed text fixture qualifies serving. It is never counted as client traffic.
+    let setup_text = route.kind == RouteKind::Local
+        && route.adapter_version == first_endpoint::VERIFIED_LOCAL_TEXT_ADAPTER;
     let (path, mut fixture) = if route.kind == RouteKind::Embedding {
         ("embeddings", json!({"model":route.model,"input":"ping"}))
+    } else if setup_text {
+        (
+            "chat/completions",
+            first_endpoint::text_check_payload(&route.model, false),
+        )
     } else {
         (
             "chat/completions",
@@ -327,18 +370,27 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
         return RefreshOutcome::Busy;
     };
     let mut probe = runtime.probes.post(format!("{base}/{path}")).json(&fixture);
+    if setup_text {
+        probe = probe.timeout(first_endpoint::LOCAL_TEXT_CHECK_TIMEOUT);
+    }
     if let Some(key) = &runtime.policy.routes[idx].key {
         probe = probe.bearer_auth(String::from_utf8_lossy(key).as_ref());
     }
     let started = Instant::now();
-    let (payload, outcome, http_status) = match probe.send().await {
+    let (payload, mut outcome, mut http_status) = match probe.send().await {
         Ok(response) => {
             let code = response.status().as_u16();
             if !response.status().is_success() {
                 (None, "http_error", Some(code))
             } else {
-                match response.json::<Value>().await {
-                    Ok(body) => (Some(body), "success", Some(code)),
+                let parsed = if setup_text {
+                    first_endpoint::bounded_json(response, first_endpoint::TEXT_CHECK_BYTES).await
+                } else {
+                    response.json::<Value>().await.map(Some)
+                };
+                match parsed {
+                    Ok(Some(body)) => (Some(body), "success", Some(code)),
+                    Ok(None) => (None, "invalid_response", Some(code)),
                     Err(e) => (
                         None,
                         if e.is_timeout() {
@@ -361,9 +413,20 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
             None,
         ),
     };
-    let valid = payload.as_ref().is_some_and(|body| {
-        let identity = body.get("model").and_then(Value::as_str) == Some(route.model.as_str());
-        if route.kind == RouteKind::Embedding {
+    let mut valid = payload.as_ref().is_some_and(|body| {
+        let identity = body
+            .get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|model| {
+                model == route.model
+                    || (route.kind == RouteKind::Cloud
+                        && model
+                            .strip_prefix(route.model.as_str())
+                            .is_some_and(|suffix| suffix.starts_with('-')))
+            });
+        if setup_text {
+            first_endpoint::valid_text_check(body, &route.model, RouteKind::Local)
+        } else if route.kind == RouteKind::Embedding {
             identity
                 && body
                     .get("data")
@@ -383,6 +446,27 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
                 })
         }
     });
+    if valid
+        && setup_text
+        && route.streaming
+        && !first_endpoint::check_endpoint_stream(&runtime.probes, base, &route.model).await
+    {
+        valid = false;
+        outcome = "invalid_stream";
+        http_status = None;
+    }
+    if valid
+        && setup_text
+        && route
+            .capabilities
+            .iter()
+            .any(|capability| capability == "tools")
+        && !crate::first_endpoint_tools::check(&runtime.probes, base, &route.model).await
+    {
+        valid = false;
+        outcome = "invalid_tool_call";
+        http_status = None;
+    }
     if valid {
         // Check the epoch and publish qualification in the same critical section.
         let mut observations = runtime.observations.lock().unwrap();
@@ -408,7 +492,7 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
             &runtime,
             idx,
             "serving",
-            if payload.is_some() {
+            if outcome == "success" {
                 "invalid_response"
             } else {
                 outcome
@@ -535,6 +619,7 @@ pub(super) async fn status(State(runtime): State<Arc<Runtime>>, headers: HeaderM
 pub(super) fn http_status_payload(runtime: &Runtime) -> Value {
     // Keep receipts off the policy-control socket: its CLI reader is size-bounded.
     let mut payload = status_payload(runtime);
+    payload["auto_selection"] = auto_selection(runtime);
     let receipts = runtime.route_receipts.lock().unwrap();
     for (route, receipt) in runtime.policy.routes.iter().zip(receipts.iter()) {
         payload["routes"][&route.config.name]["recent_request"] = receipt
@@ -543,6 +628,61 @@ pub(super) fn http_status_payload(runtime: &Runtime) -> Value {
             .unwrap_or(Value::Null);
     }
     payload
+}
+
+/// Operator-only, read-only view. Report the actual generated pool, never
+/// infer it from an alias named "auto". Per-client grants already live in
+/// the credential projection. No model call, lease or capacity reservation.
+fn auto_selection(runtime: &Runtime) -> Value {
+    let policy = &runtime.policy;
+    let config = &policy.config;
+    let Some(name) = policy.generated_auto_alias.as_ref() else {
+        return if config.aliases.contains_key(&config.auto_alias.name) {
+            json!({"mode": "manual", "name": config.auto_alias.name})
+        } else {
+            json!({"mode": "off"})
+        };
+    };
+    let alias = &config.aliases[name];
+    let routes: serde_json::Map<String, Value> = policy
+        .routes
+        .iter()
+        .enumerate()
+        .map(|(idx, route)| {
+            let cfg = &route.config;
+            let excluded = config::auto_route_exclusion(cfg, &config.auto_alias);
+            let reason = excluded.or_else(|| {
+                if runtime.semaphores[idx].is_closed() {
+                    return Some("not_serving");
+                }
+                crate::routing::route_ineligibility(
+                    runtime,
+                    idx,
+                    false,
+                    alias.context_limit,
+                    RequestCapabilities::default(),
+                )
+            });
+            (
+                cfg.name.clone(),
+                json!({
+                    "included": excluded.is_none(), "reason": reason,
+                    "context_limit": cfg.context_limit, "streaming": cfg.streaming,
+                    "tools": cfg.capabilities.iter().any(|c| c == "tools"),
+                }),
+            )
+        })
+        .collect();
+    // Only the three displayed topic mappings. Do not serialize the
+    // classifier settings, source configuration or any request content.
+    let preferences = config.auto_alias.vela.as_ref().map(|settings| {
+        json!({"code": settings.code, "write": settings.write, "general": settings.general})
+    });
+    json!({
+        "mode": "active", "name": name, "context_limit": alias.context_limit,
+        "streaming": alias.streaming, "tools": alias.capabilities.iter().any(|c| c == "tools"),
+        "routes": routes, "preferences": preferences,
+    })
 }
 
 pub(super) fn status_payload(runtime: &Runtime) -> Value {
@@ -578,7 +718,7 @@ pub(super) fn status_payload(runtime: &Runtime) -> Value {
             "quarantined": runtime.local_capacity_quarantine.count(
                 physical_route_index(&runtime.policy, idx).unwrap_or(idx)
             ),
-            "limit": cfg.safe_concurrency, "attempts_total": attempts[idx],
+            "limit": cfg.safe_concurrency, "lanes": cfg.safe_concurrency, "free_lanes": runtime.semaphores[idx].available_permits(), "attempts_total": attempts[idx],
             "attempts_5m": recent[idx],
             "traffic_percent_total": percent(attempts[idx], total),
             "traffic_percent_5m": percent(recent[idx], recent_total),
@@ -669,7 +809,7 @@ pub(super) fn status_payload(runtime: &Runtime) -> Value {
         "lease_ttl_seconds": lease_ttl, "traffic_window_seconds": 300,
         "requests_total": runtime.requests.load(Ordering::Relaxed),
         "rejects_total": runtime.rejects.load(Ordering::Relaxed),
-        "upstream_errors_total": runtime.upstream_errors.load(Ordering::Relaxed)})
+        "upstream_errors_total": runtime.upstream_errors.load(Ordering::Relaxed), "realtime_telemetry": crate::realtime_telemetry::snapshot(100),})
 }
 
 // Display allowlist: the audit identity projection includes private matcher literals.
@@ -933,7 +1073,7 @@ pub(super) fn make_runtime(
     previous: Option<&Arc<Runtime>>,
 ) -> Result<Arc<Runtime>, String> {
     let route_count = policy.routes.len();
-    let policy_digest = crate::audit_identity::digest(&policy.config);
+    let policy_digest = crate::audit_identity::loaded_digest(&policy);
     if let Some(old) = previous {
         let auth = if old.policy.config.routing_policies != policy.config.routing_policies {
             if old.auth.read().unwrap().snapshot != policy.key_snapshot {
@@ -982,6 +1122,8 @@ pub(super) fn make_runtime(
             affinity_rebinds: old.affinity_rebinds.clone(),
             affinity_expired: old.affinity_expired.clone(),
             pins: old.pins.clone(),
+            breaker: old.breaker.clone(),
+            queue_wait_ms: old.queue_wait_ms.clone(),
         }));
     }
     let client = reqwest::Client::builder()
@@ -1105,5 +1247,12 @@ pub(super) fn make_runtime(
         affinity_rebinds: Arc::new(AtomicU64::new(0)),
         affinity_expired: Arc::new(AtomicU64::new(0)),
         pins: Arc::new(Mutex::new(crate::session_pin::PinStore::default())),
+        breaker: Arc::default(),
+        queue_wait_ms: Arc::new(AtomicU64::new(
+            std::env::var("SOULSTEADS_QUEUE_WAIT_MS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0),
+        )),
     }))
 }

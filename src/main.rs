@@ -1,3 +1,39 @@
+#[rustfmt::skip]
+#[allow(dead_code)] // The shared parser also supports read-only views in other products.
+#[path = "../vendor/soulsteads-platform/strict_json.rs"]
+mod strict_json;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/local_decision.rs"]
+mod local_decision;
+#[rustfmt::skip]
+#[allow(dead_code)] // Legacy renderers remain available to other consumers.
+#[path = "../vendor/soulsteads-platform/config_cli.rs"]
+mod config_cli;
+#[rustfmt::skip]
+#[allow(dead_code)] // Other Platform consumers use the direct driver functions.
+#[path = "../vendor/soulsteads-platform/config_postgres.rs"]
+mod config_postgres;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/config_reviews.rs"]
+mod config_reviews;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/config_sqlite.rs"]
+mod config_sqlite;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/config_store.rs"]
+mod config_store;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/database.rs"]
+mod database;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/product_settings.rs"]
+mod product_settings;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/product_json_fields.rs"]
+mod product_json_fields;
 mod adaptive;
 mod audit;
 mod audit_identity;
@@ -8,14 +44,35 @@ mod codex_auth;
 #[cfg(test)]
 mod codex_cli_auth_tests;
 mod config;
+mod config_cli_args;
 mod copilot;
 mod copilot_auth;
 mod dashboard;
 mod dashboard_accounts;
+mod router_app;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/user_service.rs"]
+mod user_service;
+#[cfg(target_os = "linux")]
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/private_service.rs"]
+mod private_service;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/product_app.rs"]
+mod product_app;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/loopback_cookie.rs"]
+mod loopback_cookie;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/local_registration.rs"]
+mod local_registration;
 mod dashboard_auth;
 mod dashboard_onboard;
 mod embedding_audio;
 mod first_endpoint;
+mod first_endpoint_tools;
 mod key_manager;
 mod layout;
 mod status;
@@ -30,8 +87,10 @@ mod hindsight;
 mod passthrough;
 mod request_logging;
 mod request_validation;
+mod settings_storage;
 mod upstream;
 mod validation;
+mod vela;
 use request_validation::*;
 use upstream::*;
 use validation::*;
@@ -78,6 +137,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{info, warn};
 
 mod backend_telemetry;
+mod otel;
+mod realtime_telemetry;
 mod state;
 use state::*;
 
@@ -198,7 +259,9 @@ fn validate_reload(current: &Policy, candidate: &Policy) -> Result<(), String> {
                 .credentials
                 .clone_from(&candidate.config.credentials);
         }
-        if expected != candidate.config {
+        if expected != candidate.config
+            || current.generated_auto_alias != candidate.generated_auto_alias
+        {
             return Err("reload routing policies separately from other configuration".into());
         }
         for (name, old) in &current.config.routing_policies {
@@ -555,7 +618,10 @@ async fn models(State(runtime): State<Arc<Runtime>>, headers: HeaderMap) -> Resp
                 if systemone::route_allowed(&credential, alias) {
                     models.push(json!({"id":name,"object":"model","created":0,"owned_by":"soulsteads-router","model_info":{"mode":"chat","decision_backend":mode,"max_request_bytes":alias.context_limit,"supported_endpoints":["/v1/chat/completions","/v1/responses","/v1/systemone"]}}));
                 }
-            } else {
+            } else if alias
+                .enabled_routes(runtime.policy.config.routes.iter())
+                .any(|route| routing_plan::managed_route_granted(&credential.config, route))
+            {
                 models.push(json!({"id":name,"object":"model","created":0,"owned_by":"soulsteads-router","context_length":alias.context_limit,"model_info":{"mode":mode,"max_input_tokens":alias.context_limit,"max_total_tokens":alias.context_limit}}));
             }
         }
@@ -711,13 +777,23 @@ async fn current_metrics(State(app): State<Arc<AppState>>, headers: HeaderMap) -
 
 const CLI_HELP: &str = "Route OpenAI-compatible requests across your own inference servers.\nValidate a configuration before starting: soulsteads-router --check-config CONFIG.yaml\nOperator guides: https://github.com/soulsteads/soulsteads-model-router/tree/main/docs\n\nUsage:
   soulsteads-router CONFIG.yaml
+  soulsteads-router --config CONFIG.yaml
   soulsteads-router --check-config CONFIG.yaml
-  soulsteads-router reload CONFIG.yaml
+  soulsteads-router --config CONFIG.yaml --check-config
+  soulsteads-router reload [--config] CONFIG.yaml
   soulsteads-router status [CONFIG.yaml] [--json]
+  soulsteads-router storage [--config CONFIG.yaml] <status|sqlite|postgres|sync|pull|publish>
   soulsteads-router dashboard onboard PORT SETUP_CODE_FILE NEW_KEY_FILE
-  soulsteads-router setup init [DIR]
+  soulsteads-router dashboard setup-owner-stdin STATE_DIR
+  soulsteads-router dashboard change-owner-stdin STATE_DIR
+  soulsteads-router setup init [DIR] [--port PORT]
+  soulsteads-router setup discover BASE_URL
+  soulsteads-router setup connect BASE_URL [OPTIONS]
+  soulsteads-router setup auto [DIR | BASE_URL ...] [OPTIONS]
   soulsteads-router setup add-endpoint DIR ALIAS BASE_URL MODEL CONTEXT
   soulsteads-router <keys|routing|service|hindsight|codex|copilot> ...
+  soulsteads-router app [--port PORT] [--open-setup FILE]
+  soulsteads-router [--no-web-ui] CONFIG.yaml
   soulsteads-router --help
   soulsteads-router --version";
 
@@ -736,9 +812,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => {}
         }
     }
-    if args.first().is_some_and(|arg| arg == "setup") {
-        return first_endpoint::run(&args[1..]).map_err(Into::into);
+    if let [command, flag] = args.as_slice()
+        && matches!(flag.as_str(), "--help" | "-h")
+    {
+        if command == "status" {
+            println!(
+                "Usage: soulsteads-router status [CONFIG.yaml] [--json]\n       soulsteads-router status --config CONFIG.yaml [--json]\nShow live endpoint health, available capacity and traffic. Defaults to the local user configuration.\n  --json   Print a machine-readable snapshot."
+            );
+            return Ok(());
+        }
+        if command == "reload" {
+            println!(
+                "Usage: soulsteads-router reload [--config] CONFIG.yaml\nReview and load the permitted policy changes into the running Router."
+            );
+            return Ok(());
+        }
     }
+    if args.first().is_some_and(|arg| arg == "app") {
+        return launch_app(&args[1..]);
+    }
+    let args = config_cli_args::normalize(args)?;
     if args.first().is_some_and(|arg| arg == "service") {
         return service::run(&args[1..]);
     }
@@ -755,21 +848,93 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(args))
+        .block_on(async {
+            let result = run(args).await;
+            // Tonic export may still need the live Tokio runtime while the
+            // batch provider drains. Shutdown must finish before it is dropped.
+            otel::shutdown().await;
+            result
+        })
 }
-async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+fn launch_app(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    const USAGE: &str = "Usage: soulsteads-router app [--port PORT] [--open-setup FILE]";
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let mut port = None;
+    let mut setup: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" if port.is_none() => {
+                i += 1;
+                port = Some(
+                    args.get(i)
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .filter(|p| *p > 0)
+                        .ok_or(USAGE)?,
+                );
+            }
+            "--open-setup" if setup.is_none() => {
+                i += 1;
+                setup = Some(
+                    args.get(i)
+                        .filter(|s| !s.starts_with('-'))
+                        .ok_or(USAGE)?
+                        .into(),
+                );
+            }
+            _ => return Err(USAGE.into()),
+        }
+        i += 1;
+    }
+    router_app::launch(port, setup)?;
+    Ok(())
+}
+
+// Install signal handlers once and share the same completed future across
+// inference, browser console and optional local issuer. A late-polled
+// listener sees the already-completed shutdown instead of missing a signal.
+fn service_shutdown_signal()
+-> io::Result<impl std::future::Future<Output = ()> + Send + Clone + 'static> {
+    use futures_util::FutureExt;
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => (),
+            _ = terminate.recv() => (),
+        }
+    }
+    .shared())
+}
+
+async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    if args.first().is_some_and(|arg| arg == "storage") {
+        return settings_storage::cli(&args[1..]).await;
+    }
+    if args.first().is_some_and(|arg| arg == "setup") {
+        return first_endpoint::run(&args[1..]).await.map_err(Into::into);
+    }
     if args.first().is_some_and(|arg| arg == "hindsight") {
         return hindsight::run(&args[1..]).await;
     }
-    tracing_subscriber::fmt()
-        .json()
-        .event_format(audit_sink::formatter())
-        .with_writer(audit_sink::Sink::start(std::io::stdout())?)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "soulsteads_router=info".into()),
-        )
-        .init();
+    {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "soulsteads_router=info".into());
+        let fmt_layer = tracing_subscriber::fmt::layer()
+            .json()
+            .event_format(audit_sink::formatter())
+            .with_writer(audit_sink::Sink::start(std::io::stdout())?);
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(fmt_layer)
+            .with(otel::layer())
+            .init();
+    }
     if args.first().is_some_and(|arg| arg == "codex") {
         return codex_auth::run(&args[1..]).await;
     }
@@ -812,17 +977,16 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         println!("soulsteads-router policy reloaded");
         return Ok(());
     }
-    let (check, path) = match args.as_slice() {
-        [path] => (false, PathBuf::from(path)),
-        [flag, path] if flag == "--check-config" => (true, PathBuf::from(path)),
-        _ => return Err("usage: soulsteads-router [--check-config|reload] CONFIG.yaml | status [CONFIG.yaml] [--json] | keys ...".into()),
-    };
+    let no_web_ui = args.iter().any(|arg| arg == "--no-web-ui");
+    args.retain(|arg| arg != "--no-web-ui");
+    let (check, path) = config_cli_args::policy(args)?;
     if check {
         let policy = config::load(&path)?;
         validate_control_paths(&path, policy.config.key_store.as_deref().map(Path::new))?;
         println!("soulsteads-router configuration valid");
         return Ok(());
     }
+    let web_ui = web_ui_enabled(no_web_ui, std::env::var("SOULSTEADS_WEB_UI"))?;
     let parsed = config::read(&path)?;
     // Exclude offline issuance from the initial snapshot through shutdown.
     let store_lock = parsed
@@ -835,12 +999,23 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     validate_control_paths(&path, policy_socket_store.as_deref().map(Path::new))?;
     let app_state = Arc::new(AppState::new(path.clone(), policy)?);
     let runtime = app_state.current();
-    info!(build_source_sha256=audit_identity::BUILD, build_source_revision=env!("SOULSTEADS_ROUTER_SOURCE_REVISION"), build_source_state=env!("SOULSTEADS_ROUTER_SOURCE_STATE"), policy_sha256=%runtime.policy_digest, policy_generation=runtime.policy_generation, "policy activated");
     let address = SocketAddr::new(runtime.policy.config.bind, runtime.policy.config.port);
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    let dashboard = dashboard_auth::from_env(app_state.clone())
-        .await
-        .map_err(std::io::Error::other)?;
+    let listener = tokio::net::TcpListener::bind(address).await.map_err(|error| {
+        if error.kind() == io::ErrorKind::AddrInUse {
+            io::Error::new(error.kind(), format!(
+                "Router cannot listen on {address} because the address is in use. Stop the existing listener or choose an unused policy port."
+            ))
+        } else {
+            error
+        }
+    })?;
+    let dashboard = if web_ui {
+        dashboard_auth::from_env(app_state.clone())
+            .await
+            .map_err(std::io::Error::other)?
+    } else {
+        None
+    };
     let mut control_guard = None;
     if let Some(path) = &runtime.policy.config.key_store {
         let store = PathBuf::from(path);
@@ -851,6 +1026,7 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let (policy_control, policy_socket) =
         bind_policy_control(&path, policy_socket_store.as_deref().map(Path::new))?;
     let policy_control_guard = ControlSocketGuard::new(policy_socket)?;
+    info!(build_source_sha256=audit_identity::BUILD, build_source_revision=env!("SOULSTEADS_ROUTER_SOURCE_REVISION"), build_source_state=env!("SOULSTEADS_ROUTER_SOURCE_STATE"), policy_sha256=%runtime.policy_digest, policy_generation=runtime.policy_generation, "policy activated");
     tokio::spawn(policy_control_loop(app_state.clone(), policy_control));
     tokio::spawn(refresh_loop(app_state.clone()));
     let app = Router::new()
@@ -868,15 +1044,18 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         .route("/healthz", get(current_health))
         .route("/status", get(current_status))
         .route("/metrics", get(current_metrics))
-        .merge(dashboard::legacy_routes(address.ip(), dashboard.is_some()))
+        .merge(if web_ui {
+            dashboard::legacy_routes(address.ip(), dashboard.is_some())
+        } else {
+            Router::new()
+        })
         .with_state(app_state)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(request_logging::correlate));
     let epoch = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     info!(bind=%address,start_epoch=epoch,"soulsteads-router listening");
-    async fn shutdown() {
-        let _ = tokio::signal::ctrl_c().await;
-    }
+    let shutdown_signal = service_shutdown_signal()?;
+    let shutdown = || shutdown_signal.clone();
     let inference = async {
         axum::serve(listener, app)
             .with_graceful_shutdown(shutdown())
@@ -892,6 +1071,31 @@ async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     drop(policy_control_guard);
     drop(store_lock);
     Ok(())
+}
+
+fn web_ui_enabled(
+    disabled: bool,
+    setting: Result<String, std::env::VarError>,
+) -> Result<bool, &'static str> {
+    if disabled {
+        return Ok(false);
+    }
+    match setting.as_deref() {
+        Ok("true" | "1") | Err(std::env::VarError::NotPresent) => Ok(true),
+        Ok("false" | "0") => Ok(false),
+        _ => Err("SOULSTEADS_WEB_UI must be true, false, 1, or 0"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn web_ui_opt_out_defaults_and_precedence() {
+    use std::env::VarError;
+    assert_eq!(web_ui_enabled(false, Err(VarError::NotPresent)), Ok(true));
+    assert_eq!(web_ui_enabled(false, Ok("false".into())), Ok(false));
+    assert_eq!(web_ui_enabled(false, Ok("0".into())), Ok(false));
+    assert!(web_ui_enabled(false, Ok("invalid".into())).is_err());
+    assert_eq!(web_ui_enabled(true, Ok("invalid".into())), Ok(false));
 }
 
 #[cfg(test)]

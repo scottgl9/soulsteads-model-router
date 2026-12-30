@@ -84,7 +84,8 @@ def check_onboarding(binary, directory, inference_port, dashboard_port, operator
     preview = {"action": "preview"}
 
     with running():
-        _, _, login_page = call("/dashboard")
+        _, login_headers, login_page = call("/dashboard")
+        assert login_headers["X-Soulsteads-Product"] == "router"
         assert b"data-first-run" in login_page
         assert b'<link rel="icon" href="/favicon.png" type="image/png">' in login_page
         assert b'<img src="/favicon.png" width="32" height="32" alt="">' in login_page
@@ -111,7 +112,9 @@ def check_onboarding(binary, directory, inference_port, dashboard_port, operator
         cookie = raw_cookie.split(";", 1)[0]
         assert not code_file.exists()
         assert post(reload_path, preview, cookie)[0] == 403
-        assert b"data-operator-session" in call("/dashboard", headers={"Cookie": cookie})[2]
+        _, dashboard_headers, dashboard_page = call("/dashboard", headers={"Cookie": cookie})
+        assert dashboard_headers["X-Soulsteads-Product"] == "router"
+        assert b"data-operator-session" in dashboard_page
         result, headers, body = call(status_path, headers={"Cookie": cookie})
         assert result == 200 and headers["Cache-Control"] == "no-store" and isinstance(json.loads(body), dict)
         assert call("/dashboard", port=inference_port)[0] == 404
@@ -185,12 +188,40 @@ def check_onboarding(binary, directory, inference_port, dashboard_port, operator
         assert updated_status["routing_policies"] == original_status["routing_policies"]
         assert "private draft guidance" not in json.dumps(updated_status)
         assert (directory / "policy.yaml").read_bytes() == original_policy
+        storage = "/dashboard/storage/"
+        local = {"action": "local"}
+        assert post(storage + "preview", local)[0] == 401
+        assert call(storage + "status", headers=bearer | {"Cookie": cookie})[0] == 401
+        assert call(storage + "status", port=inference_port, headers={"Cookie": cookie})[0] == 404
+        second = post("/dashboard/login", creds)[1]["Set-Cookie"].split(";", 1)[0]
+
+        def review(session):
+            result, headers, payload = post(storage + "preview", local, session)
+            assert result == 200 and headers["Cache-Control"] == "no-store", (result, payload)
+            data = json.loads(payload)
+            assert set(data) == {"ticket", "plan"} and "confirmation" not in data["plan"]
+            assert data["plan"]["backend"] == "sqlite"
+            return {"ticket": data["ticket"]}
+
+        first, other_tab, other_owner = review(cookie), review(cookie), review(second)
+        assert first != other_tab != other_owner
+        assert post(storage + "cancel", first, second)[0] == 409
+        assert post(storage + "apply", first, second)[0] == 409
+        assert post(storage + "cancel", other_tab, cookie)[0] == 204
+        assert post(storage + "apply", other_tab, cookie)[0] == 409
+        assert post(storage + "cancel", first, cookie)[0] == 204
+        assert post(storage + "cancel", other_owner, second)[0] == 204
+        revoked = review(cookie)
+        assert not (directory / "settings-router.sqlite3").exists()
         assert post("/dashboard/setup", setup)[0] == 409
         assert post("/dashboard/login", creds | {"password": "wrong fixture password"})[0] == 401
         assert call("/dashboard/logout", method="POST", headers={"Cookie": cookie})[0] == 403
         assert call(status_path, headers={"Cookie": cookie})[0] == 200
         result, headers, _ = post("/dashboard/logout", cookie=cookie)
         assert result == 204 and "Max-Age=0" in headers["Set-Cookie"]
+        assert post(storage + "apply", revoked, cookie)[0] == 401
+        assert post(storage + "apply", revoked, second)[0] == 409
+        assert post("/dashboard/logout", cookie=second)[0] == 204
         assert call(status_path, headers={"Cookie": cookie})[0] == 401
         result, headers, _ = post("/dashboard/login", creds)
         assert result == 204

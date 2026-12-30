@@ -1,5 +1,7 @@
 use super::*;
 
+const FIXTURE_KEY: &str = "local-reliability-fixture-key-only";
+
 async fn wait_for_upstream_release(runtime: &Runtime) {
     let permit = tokio::time::timeout(Duration::from_secs(5), runtime.semaphores[0].acquire())
         .await
@@ -904,7 +906,6 @@ fn fixture_with_capabilities(
 ) -> (tempfile::TempDir, Arc<Runtime>, HeaderMap) {
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("fixture.key");
-    const FIXTURE_KEY: &str = "local-reliability-fixture-key-only";
     fs::write(&key, FIXTURE_KEY).unwrap();
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
     let route_configs: Vec<_> = routes.iter().enumerate().map(|(index, route)| json!({
@@ -967,6 +968,736 @@ async fn invoke(
         "chat" => chat(State(runtime), headers, body).await,
         "responses" => responses(State(runtime), headers, body).await,
         _ => embeddings(State(runtime), headers, body).await,
+    }
+}
+
+// Actual local Chat handler with the generated alias named "test" so the
+// ordinary fixture helper can exercise it without any external provider.
+fn auto_route_fixture(
+    routes: &[MockRoute],
+    explicit_collision: bool,
+    allowed: &[&str],
+) -> (tempfile::TempDir, Arc<Runtime>, HeaderMap) {
+    let key = tempfile::NamedTempFile::new().unwrap();
+    fs::write(key.path(), FIXTURE_KEY).unwrap();
+    fs::set_permissions(key.path(), fs::Permissions::from_mode(0o600)).unwrap();
+    let route_configs: Vec<_> = routes
+        .iter()
+        .enumerate()
+        .map(|(index, route)| {
+            json!({
+                "name":format!("route-{index}"), "kind":"local",
+                "base_url":format!("http://{}/v1",route.address), "model":"fixture",
+                "safe_concurrency":2, "context_limit":2000, "adapter_version":"mock-v1",
+                "capabilities":["text"], "streaming":true, "timeout_seconds":2, "enabled":true
+            })
+        })
+        .collect();
+    let aliases = if explicit_collision {
+        let entries: Vec<_> = routes
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                json!({
+                    "route":format!("route-{index}"), "priority":10
+                })
+            })
+            .collect();
+        json!({"test":{"context_limit":2000,"capabilities":["text"],"streaming":true,"routes":entries}})
+    } else {
+        json!({})
+    };
+    let (dir, runtime, mut headers) = fixture_with_policy(
+        routes,
+        "chat",
+        json!({
+            "auto_alias":{"enabled":true,"name":"test","context_limit":2000},
+            "aliases":aliases,
+            "routes":route_configs,
+            "credentials":[{"name":"fixture","key_file":key.path(),"aliases":["test"],
+                "allowed_routes":allowed,"class":"test","max_in_flight":8,"burst":100}]
+        }),
+    );
+    headers.insert(
+        "x-soulsteads-router-session",
+        "fixture-conversation".parse().unwrap(),
+    );
+    (dir, runtime, headers)
+}
+
+async fn auto_reply_routes(count: usize) -> Vec<MockRoute> {
+    let mut routes = Vec::new();
+    for _ in 0..count {
+        routes.push(
+            mock_route(json!({"model":"fixture","choices":[{"index":0,
+            "finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}))
+            .await,
+        );
+    }
+    routes
+}
+
+async fn response_code(response: Response) -> String {
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    serde_json::from_slice::<Value>(&body).unwrap()["error"]["code"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+#[tokio::test]
+async fn auto_dashboard_snapshot_reports_grants_and_health_without_selecting_a_model() {
+    let routes = auto_reply_routes(3).await;
+    let (_dir, runtime, _) = auto_route_fixture(&routes, false, &["route-0"]);
+    let _busy = runtime.semaphores[1]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    runtime.observations.lock().unwrap()[2].status = RouteStatus::Unreachable;
+    let snapshot = http_status_payload(&runtime);
+    let pool = &snapshot["auto_selection"];
+    assert_eq!(pool["mode"], "active");
+    assert_eq!(pool["name"], "test");
+    assert_eq!(pool["context_limit"], 2000);
+    assert_eq!(pool["streaming"], true);
+    assert_eq!(pool["tools"], false);
+    assert_eq!(pool["preferences"], Value::Null);
+    let grants = snapshot["credentials"]["fixture"]["aliases"]["test"]
+        .as_array()
+        .unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0]["route"], "route-0");
+    assert_eq!(pool["routes"]["route-0"]["reason"], Value::Null);
+    assert_eq!(pool["routes"]["route-1"]["reason"], "full");
+    assert_eq!(pool["routes"]["route-2"]["reason"], "unreachable");
+    assert!(
+        pool["routes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|spec| spec["included"] == true)
+    );
+    assert!(status_payload(&runtime).get("auto_selection").is_none());
+    assert_eq!(runtime.semaphores[0].available_permits(), 2);
+    assert!(routes.iter().all(|r| r.calls.load(Ordering::Relaxed) == 0));
+
+    let (_dir, manual, _) = auto_route_fixture(&routes, true, &[]);
+    assert_eq!(
+        http_status_payload(&manual)["auto_selection"],
+        json!({"mode":"manual", "name":"test"})
+    );
+}
+
+#[tokio::test]
+async fn generated_auto_prefers_free_pin_and_uses_all_compatible_slots() {
+    let routes = auto_reply_routes(3).await;
+    let (_dir, runtime, headers) = auto_route_fixture(&routes, false, &[]);
+    // Pin route 0 by temporarily occupying every alternative.
+    let alternate1 = runtime.semaphores[1]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    let alternate2 = runtime.semaphores[2]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    assert_eq!(
+        invoke(runtime.clone(), headers.clone(), "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[0].calls.load(Ordering::Relaxed), 1);
+    drop(alternate1);
+    // The pinned endpoint is partially occupied, but still has a free slot;
+    // route 1 is empty. Best-effort auto affinity should stay on route 0.
+    let pin1 = runtime.semaphores[0].clone().try_acquire_owned().unwrap();
+    assert_eq!(
+        invoke(runtime.clone(), headers.clone(), "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[0].calls.load(Ordering::Relaxed), 2);
+    assert_eq!(routes[1].calls.load(Ordering::Relaxed), 0);
+    let pin2 = runtime.semaphores[0].clone().try_acquire_owned().unwrap();
+    // A saturated pin must not block another compatible healthy endpoint.
+    assert_eq!(
+        invoke(runtime.clone(), headers.clone(), "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[1].calls.load(Ordering::Relaxed), 1);
+    let held1 = runtime.semaphores[1]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    drop(alternate2);
+    assert_eq!(
+        invoke(runtime.clone(), headers.clone(), "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[2].calls.load(Ordering::Relaxed), 1);
+    let held2 = runtime.semaphores[2]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    let key = affinity_key(
+        &headers,
+        &runtime.auth.read().unwrap().credentials["fixture"],
+        "test",
+    )
+    .unwrap()
+    .unwrap();
+    let before = runtime.selection.lock().unwrap().leases[&key];
+    let response = invoke(runtime.clone(), headers.clone(), "chat", json!({})).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_code(response).await, "no_serving_capacity");
+    let after = runtime.selection.lock().unwrap().leases[&key];
+    assert_eq!(before.route_idx, after.route_idx);
+    assert_eq!(before.last_seen, after.last_seen);
+    let mut other = headers;
+    other.insert(
+        "x-soulsteads-router-session",
+        "other-fixture-conversation".parse().unwrap(),
+    );
+    let other_key = affinity_key(
+        &other,
+        &runtime.auth.read().unwrap().credentials["fixture"],
+        "test",
+    )
+    .unwrap()
+    .unwrap();
+    let response = invoke(runtime.clone(), other, "chat", json!({})).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_code(response).await, "no_serving_capacity");
+    assert!(
+        !runtime
+            .selection
+            .lock()
+            .unwrap()
+            .leases
+            .contains_key(&other_key)
+    );
+    assert_eq!(
+        routes
+            .iter()
+            .map(|r| r.calls.load(Ordering::Relaxed))
+            .sum::<u64>(),
+        4
+    );
+    drop((pin1, pin2, held1, held2));
+}
+
+#[tokio::test]
+async fn generated_auto_unavailable_is_not_capacity_and_explicit_name_stays_unchanged() {
+    let routes = auto_reply_routes(2).await;
+    let (_dir, runtime, headers) = auto_route_fixture(&routes, false, &["route-0"]);
+    assert_eq!(runtime.policy.generated_auto_alias.as_deref(), Some("test"));
+    assert_ne!(
+        runtime.policy_digest,
+        audit_identity::digest(&runtime.policy.config)
+    );
+    // Only route 0 is authorized. Route 1 can never be used as fallback.
+    let authorized = runtime.semaphores[0]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    let response = invoke(runtime.clone(), headers.clone(), "chat", json!({})).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_code(response).await, "no_serving_capacity");
+    drop(authorized);
+    runtime.observations.lock().unwrap()[0].status = RouteStatus::Unreachable;
+    let response = invoke(runtime.clone(), headers.clone(), "chat", json!({})).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_code(response).await, "no_compatible_serving_route");
+    assert_eq!(
+        routes
+            .iter()
+            .map(|r| r.calls.load(Ordering::Relaxed))
+            .sum::<u64>(),
+        0
+    );
+
+    // An explicitly configured alias with the exact auto name retains the
+    // existing occupancy-first behavior, even when the auto option is enabled.
+    let (_dir, explicit, headers) = auto_route_fixture(&routes, true, &[]);
+    assert_eq!(explicit.policy.generated_auto_alias, None);
+    assert_eq!(
+        explicit.policy_digest,
+        audit_identity::digest(&explicit.policy.config)
+    );
+    let alternate = explicit.semaphores[1]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    assert_eq!(
+        invoke(explicit.clone(), headers.clone(), "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    drop(alternate);
+    let pin = explicit.semaphores[0].clone().try_acquire_owned().unwrap();
+    assert_eq!(
+        invoke(explicit.clone(), headers, "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[0].calls.load(Ordering::Relaxed), 1);
+    assert_eq!(routes[1].calls.load(Ordering::Relaxed), 1);
+    drop(pin);
+}
+
+#[tokio::test]
+async fn generated_auto_queue_expiry_does_not_admit_late_freed_slot() {
+    let routes = auto_reply_routes(2).await;
+    let (_dir, runtime, headers) = auto_route_fixture(&routes, false, &[]);
+    runtime.queue_wait_ms.store(40, Ordering::Relaxed);
+    let held0 = runtime.semaphores[0]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    let held1 = runtime.semaphores[1]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    let request = invoke(runtime.clone(), headers.clone(), "chat", json!({}));
+    tokio::pin!(request);
+    assert!(futures_util::poll!(&mut request).is_pending());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(held1);
+    let response = request.await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_code(response).await, "capacity_queue_expired");
+    assert!(routes.iter().all(|r| r.calls.load(Ordering::Relaxed) == 0));
+    assert_eq!(
+        invoke(runtime.clone(), headers, "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[1].calls.load(Ordering::Relaxed), 1);
+    drop(held0);
+}
+
+#[tokio::test]
+async fn generated_auto_racing_admissions_respect_physical_permits() {
+    let routes = auto_reply_routes(2).await;
+    let (_dir, runtime, headers) = auto_route_fixture(&routes, false, &[]);
+    let held0 = runtime.semaphores[0].clone().try_acquire_owned().unwrap();
+    let held1 = runtime.semaphores[1].clone().try_acquire_owned().unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let mut tasks = Vec::new();
+    for _ in 0..2 {
+        let runtime = runtime.clone();
+        let barrier = barrier.clone();
+        tasks.push(tokio::task::spawn_blocking(move || {
+            barrier.wait();
+            select_route(
+                &runtime,
+                RouteSelection {
+                    alias_name: "test",
+                    alias: &runtime.policy.config.aliases["test"],
+                    stream: false,
+                    required_context: 100,
+                    needs: RequestCapabilities::default(),
+                    excluded: &[],
+                    affinity_key: Some(&[7; 32]),
+                    allowed_routes: &[],
+                    cloud_allowed: false,
+                    queue_window: None,
+                    request_window: None,
+                    direct_auto: true,
+                },
+            )
+            .unwrap()
+        }));
+    }
+    let first = tasks.remove(0).await.unwrap();
+    let second = tasks.remove(0).await.unwrap();
+    assert_ne!(first.idx, second.idx);
+    assert!(
+        runtime
+            .semaphores
+            .iter()
+            .all(|s| s.available_permits() == 0)
+    );
+    let response = invoke(runtime.clone(), headers.clone(), "chat", json!({})).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_code(response).await, "no_serving_capacity");
+    assert!(routes.iter().all(|r| r.calls.load(Ordering::Relaxed) == 0));
+    let free = second.idx;
+    drop(second);
+    assert_eq!(
+        invoke(runtime.clone(), headers, "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[free].calls.load(Ordering::Relaxed), 1);
+    drop((first, held0, held1));
+}
+
+#[tokio::test]
+async fn generated_auto_overall_deadline_refuses_placement_after_selection_lock_wait() {
+    let routes = auto_reply_routes(1).await;
+    let (_dir, mut runtime, headers) = auto_route_fixture(&routes, false, &[]);
+    Arc::get_mut(&mut runtime)
+        .unwrap()
+        .policy
+        .config
+        .class_timeout_budgets
+        .insert(
+            "test".into(),
+            config::ClassTimeoutBudget {
+                total_seconds: 1,
+                attempt_seconds: 1,
+                ..Default::default()
+            },
+        );
+    // First establish a live affinity lease via an actual successful request.
+    assert_eq!(
+        invoke(runtime.clone(), headers.clone(), "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let credential = runtime.auth.read().unwrap().credentials["fixture"].clone();
+    let pinned_key = affinity_key(&headers, &credential, "test")
+        .unwrap()
+        .unwrap();
+    for (fresh, stream) in [(false, false), (true, true)] {
+        let mut headers = headers.clone();
+        if fresh {
+            headers.insert(
+                "x-soulsteads-router-session",
+                "new-fixture-conversation".parse().unwrap(),
+            );
+        }
+        let requested_key = affinity_key(&headers, &credential, "test")
+            .unwrap()
+            .unwrap();
+        let (before, sequence, rotation) = {
+            let state = runtime.selection.lock().unwrap();
+            (
+                state.leases[&pinned_key],
+                state.sequence,
+                state.last_selected.clone(),
+            )
+        };
+        let calls = routes[0].calls.load(Ordering::Relaxed);
+        let idle = credential.class_semaphore.available_permits();
+        assert_eq!(runtime.semaphores[0].available_permits(), 2);
+        let (ready, wait_ready) = std::sync::mpsc::sync_channel(0);
+        let holder_runtime = runtime.clone();
+        let class = credential.class_semaphore.clone();
+        let holder = std::thread::spawn(move || {
+            let _lock = holder_runtime.selection.lock().unwrap();
+            ready.send(()).unwrap();
+            // Wait for the actual handler to take its credential permit before
+            // withholding the selection lock beyond the one-second budget.
+            let start = Instant::now();
+            while class.available_permits() == idle {
+                assert!(start.elapsed() < Duration::from_secs(3));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(1400));
+        });
+        wait_ready.recv().unwrap();
+        let response = invoke(runtime.clone(), headers, "chat", json!({"stream":stream})).await;
+        holder.join().unwrap();
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(response_code(response).await, "timeout_budget");
+        assert_eq!(routes[0].calls.load(Ordering::Relaxed), calls);
+        assert_eq!(runtime.semaphores[0].available_permits(), 2);
+        let state = runtime.selection.lock().unwrap();
+        let after = state.leases[&pinned_key];
+        assert_eq!(after.route_idx, before.route_idx);
+        assert_eq!(after.created_at, before.created_at);
+        assert_eq!(
+            after.last_seen, before.last_seen,
+            "expired request refreshed the live lease"
+        );
+        assert_eq!(
+            state.sequence, sequence,
+            "expired request advanced rotation"
+        );
+        assert_eq!(state.last_selected, rotation);
+        if fresh {
+            assert!(
+                !state.leases.contains_key(&requested_key),
+                "expired request established a new lease"
+            );
+        }
+    }
+    // Refusing an expired attempt does not poison otherwise available
+    // capacity: a fresh request for the previously unplaced session succeeds.
+    let mut retry_headers = headers;
+    retry_headers.insert(
+        "x-soulsteads-router-session",
+        "new-fixture-conversation".parse().unwrap(),
+    );
+    let retry_key = affinity_key(&retry_headers, &credential, "test")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        invoke(runtime.clone(), retry_headers, "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[0].calls.load(Ordering::Relaxed), 2);
+    assert_eq!(runtime.semaphores[0].available_permits(), 2);
+    assert_eq!(
+        runtime.selection.lock().unwrap().leases[&retry_key].route_idx,
+        0
+    );
+}
+
+#[tokio::test]
+async fn generated_auto_stream_prefers_pin_then_spills_without_replay() {
+    let frames = "data: {\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let routes = [
+        mock_http(
+            StatusCode::OK,
+            "text/event-stream",
+            Bytes::from_static(frames.as_bytes()),
+            false,
+        )
+        .await,
+        mock_http(
+            StatusCode::OK,
+            "text/event-stream",
+            Bytes::from_static(frames.as_bytes()),
+            false,
+        )
+        .await,
+    ];
+    let (_dir, runtime, headers) = auto_route_fixture(&routes, false, &[]);
+    let other = runtime.semaphores[1]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    let call = || async {
+        let response = invoke(
+            runtime.clone(),
+            headers.clone(),
+            "chat",
+            json!({"stream":true}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("[DONE]"));
+    };
+    call().await;
+    drop(other);
+    let pin1 = runtime.semaphores[0].clone().try_acquire_owned().unwrap();
+    call().await;
+    assert_eq!(routes[0].calls.load(Ordering::Relaxed), 2);
+    assert_eq!(routes[1].calls.load(Ordering::Relaxed), 0);
+    let pin2 = runtime.semaphores[0].clone().try_acquire_owned().unwrap();
+    call().await;
+    assert_eq!(routes[1].calls.load(Ordering::Relaxed), 1);
+    drop((pin1, pin2));
+}
+
+#[tokio::test]
+async fn generated_auto_direct_preference_does_not_change_model_policy_selection() {
+    let routes = auto_reply_routes(2).await;
+    let (_dir, runtime, _headers) = auto_route_fixture(&routes, false, &[]);
+    let other = runtime.semaphores[1]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    let select = |direct_auto, required_context, needs| {
+        select_route(
+            &runtime,
+            RouteSelection {
+                alias_name: "test",
+                alias: &runtime.policy.config.aliases["test"],
+                stream: false,
+                required_context,
+                needs,
+                excluded: &[],
+                affinity_key: Some(&[7; 32]),
+                allowed_routes: &[],
+                cloud_allowed: false,
+                queue_window: None,
+                request_window: None,
+                direct_auto,
+            },
+        )
+    };
+    let first = select(true, 100, RequestCapabilities::default()).unwrap();
+    assert_eq!(first.idx, 0);
+    drop(other);
+    // A model-policy target uses the existing occupancy-first comparator,
+    // even when its configured target happens to be the generated alias.
+    let policy = select(false, 100, RequestCapabilities::default()).unwrap();
+    assert_eq!(policy.idx, 1);
+    drop(policy);
+    drop(first);
+    assert!(matches!(
+        select(true, 2001, RequestCapabilities::default()),
+        Err(SelectionFailure::Unavailable)
+    ));
+    assert!(matches!(
+        select(
+            true,
+            100,
+            RequestCapabilities {
+                image: true,
+                ..Default::default()
+            }
+        ),
+        Err(SelectionFailure::Unavailable)
+    ));
+    assert!(routes.iter().all(|r| r.calls.load(Ordering::Relaxed) == 0));
+}
+
+#[tokio::test]
+async fn cloud_policy_catalog_requires_an_explicit_cloud_grant() {
+    let routes = [mock_route(json!({})).await];
+    let key = tempfile::NamedTempFile::new().unwrap();
+    fs::write(key.path(), FIXTURE_KEY).unwrap();
+    for (kind, opt_in, allowed, visible) in [
+        (RouteKind::Cloud, false, vec!["route-0"], false),
+        (RouteKind::Cloud, true, vec![], false),
+        (RouteKind::Cloud, true, vec!["route-0"], true),
+        (RouteKind::Local, false, vec![], true),
+    ] {
+        let (_dir, mut runtime, headers) = fixture_with_policy(
+            &routes,
+            "chat",
+            json!({
+                "credentials":[{"name":"fixture","key_file":key.path(),"aliases":["test"],
+                    "allowed_routes":allowed,"cloud_allowed":opt_in,"class":"test"}]
+            }),
+        );
+        let policy = &mut Arc::get_mut(&mut runtime).unwrap().policy;
+        policy.routes[0].config.kind = kind;
+        policy.config.routes[0].kind = kind;
+        let response = models(State(runtime), headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        let catalog: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            catalog["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|model| model["id"] == "test"),
+            visible
+        );
+        assert_eq!(routes[0].calls.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[tokio::test]
+async fn managed_cloud_responses_dispatches_statelessly() {
+    use axum::response::IntoResponse;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let stores = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(AtomicU64::new(0));
+    let backend = {
+        let (stores, calls) = (stores.clone(), calls.clone());
+        Router::new().route("/v1/responses", post(move |axum::Json(request): axum::Json<Value>| {
+            let (stores, calls) = (stores.clone(), calls.clone());
+            async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                stores.lock().unwrap().push(request.get("store").cloned());
+                assert_eq!(request["model"], "fixture");
+                let reply = json!({"object":"response","model":"fixture","status":"completed",
+                    "output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"ok"}]}]});
+                if request["stream"] == true {
+                    let terminal = json!({"type":"response.completed","response":reply});
+                    ([(header::CONTENT_TYPE, "text/event-stream")], format!("data: {terminal}\n\n")).into_response()
+                } else {
+                    axum::Json(reply).into_response()
+                }
+            }
+        }))
+    };
+    let routes = [MockRoute {
+        address,
+        task: tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() }),
+        calls,
+    }];
+    let key = tempfile::NamedTempFile::new().unwrap();
+    fs::write(key.path(), FIXTURE_KEY).unwrap();
+    for kind in [RouteKind::Local, RouteKind::Cloud] {
+        let (_dir, mut runtime, headers) = fixture_with_policy(
+            &routes,
+            "chat",
+            json!({
+                "credentials":[{"name":"fixture","key_file":key.path(),"aliases":["test"],
+                    "allowed_routes":["route-0"],"cloud_allowed":true,"class":"test","max_in_flight":8,"burst":100}]
+            }),
+        );
+        // Exercise managed Cloud dispatch without weakening the production URL
+        // restriction or ever constructing a request to a real provider.
+        let policy = &mut Arc::get_mut(&mut runtime).unwrap().policy;
+        policy.routes[0].config.kind = kind;
+        policy.config.routes[0].kind = kind;
+        for stream in [false, true] {
+            for store in [None, Some(false), Some(true)] {
+                let before = routes[0].calls.load(Ordering::Relaxed);
+                let attempts = runtime.route_attempts[0].load(Ordering::Relaxed);
+                let mut request =
+                    json!({"model":"test","input":"hello","max_output_tokens":16,"stream":stream});
+                if let Some(store) = store {
+                    request["store"] = json!(store);
+                }
+                let mut request = axum::http::Request::post("/v1/responses")
+                    .body(Body::from(request.to_string()))
+                    .unwrap();
+                *request.headers_mut() = headers.clone();
+                let reply = passthrough::dispatch(runtime.clone(), request, "/responses").await;
+                let status = reply.status();
+                let bytes = axum::body::to_bytes(reply.into_body(), 8192).await.unwrap();
+                if store == Some(true) {
+                    assert_eq!(status, StatusCode::BAD_REQUEST);
+                    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(reply["error"]["code"], "unsupported_parameter");
+                    assert_eq!(routes[0].calls.load(Ordering::Relaxed), before);
+                    assert_eq!(runtime.route_attempts[0].load(Ordering::Relaxed), attempts);
+                } else {
+                    let body = std::str::from_utf8(&bytes).unwrap();
+                    assert_eq!(status, StatusCode::OK, "{body}");
+                    assert!(body.contains("\"model\":\"test\""), "{body}");
+                    assert_eq!(routes[0].calls.load(Ordering::Relaxed), before + 1);
+                    assert_eq!(
+                        runtime.route_attempts[0].load(Ordering::Relaxed),
+                        attempts + 1
+                    );
+                    let cloud = kind == RouteKind::Cloud;
+                    let expected = if cloud {
+                        Some(json!(false))
+                    } else {
+                        store.map(Value::Bool)
+                    };
+                    assert_eq!(
+                        stores.lock().unwrap().last(),
+                        Some(&expected),
+                        "cloud={cloud}, stream={stream}, store={store:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -2529,6 +3260,76 @@ impl io::Write for LogBuffer {
 }
 
 #[tokio::test]
+async fn full_route_is_rejected_immediately_by_default() {
+    let reply = json!({"model":"fixture","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]});
+    let routes = vec![mock_route(reply).await];
+    let (_dir, runtime, headers) = fixture(&routes, "chat");
+    assert_eq!(runtime.queue_wait_ms.load(Ordering::Relaxed), 0);
+    let lanes = runtime.semaphores[0].available_permits() as u32;
+    let _held = runtime.semaphores[0]
+        .clone()
+        .try_acquire_many_owned(lanes)
+        .unwrap();
+    let started = Instant::now();
+    let response = invoke(runtime.clone(), headers, "chat", json!({})).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "must not queue by default"
+    );
+}
+
+#[tokio::test]
+async fn full_route_is_queued_until_a_lane_frees() {
+    let reply = json!({"model":"fixture","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]});
+    let routes = vec![mock_route(reply).await];
+    let (_dir, runtime, headers) = fixture(&routes, "chat");
+    // Queueing is opt-in: the default returns 503 immediately.
+    runtime.queue_wait_ms.store(3000, Ordering::Relaxed);
+    let lanes = runtime.semaphores[0].available_permits() as u32;
+    let held = runtime.semaphores[0]
+        .clone()
+        .try_acquire_many_owned(lanes)
+        .unwrap();
+    let request = tokio::spawn(invoke(runtime.clone(), headers, "chat", json!({})));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !request.is_finished(),
+        "a full route should queue, not reject"
+    );
+    drop(held);
+    assert_eq!(request.await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn queue_expiry_refuses_lane_released_after_deadline() {
+    let reply = json!({"model":"fixture","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]});
+    let routes = vec![mock_route(reply).await];
+    let (_dir, runtime, headers) = fixture(&routes, "chat");
+    runtime.queue_wait_ms.store(40, Ordering::Relaxed);
+    let held = runtime.semaphores[0].clone().try_acquire_owned().unwrap();
+    let request = invoke(runtime.clone(), headers.clone(), "chat", json!({}));
+    tokio::pin!(request);
+    // Poll the actual handler into its capacity wait, then deliberately do
+    // not poll again until the configured queue window has elapsed. This
+    // simulates a delayed executor without relying on a particular jitter.
+    assert!(futures_util::poll!(&mut request).is_pending());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(held);
+    let response = request.await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(routes[0].calls.load(Ordering::Relaxed), 0);
+    // A new request is independently eligible now that capacity is free.
+    assert_eq!(
+        invoke(runtime.clone(), headers, "chat", json!({}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(routes[0].calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn missing_capability_logs_exact_safe_enums_with_request_id() {
     let routes = vec![mock_route(json!({})).await];
     let (_dir, runtime, _headers) = fixture(&routes, "chat");
@@ -2544,21 +3345,27 @@ async fn missing_capability_logs_exact_safe_enums_with_request_id() {
         assert!(
             select_route(
                 &runtime,
-                "test",
-                &runtime.policy.config.aliases["test"],
-                false,
-                100,
-                RequestCapabilities {
-                    image: true,
-                    tools: true,
-                    json_object: true,
-                    ..Default::default()
+                RouteSelection {
+                    alias_name: "test",
+                    alias: &runtime.policy.config.aliases["test"],
+                    stream: false,
+                    required_context: 100,
+                    needs: RequestCapabilities {
+                        image: true,
+                        tools: true,
+                        json_object: true,
+                        ..Default::default()
+                    },
+                    excluded: &[],
+                    affinity_key: None,
+                    allowed_routes: &[],
+                    cloud_allowed: false,
+                    queue_window: None,
+                    request_window: None,
+                    direct_auto: false,
                 },
-                &[],
-                None,
-                &[]
             )
-            .is_none()
+            .is_err()
         );
     });
     let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();

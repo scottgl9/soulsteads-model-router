@@ -24,9 +24,20 @@ Model Router gives OpenAI-compatible clients a stable endpoint and model names y
 
 The visual editor in current source (not the published v0.4.0 package) lets you see which requests go to which models, reorder rules, change targets, and preview the selection order. Validate a draft before exporting it; validating does not change the running router.
 
+![Animated demo of the Router’s visual editor moving the tool-request rule ahead of the image rule](docs/images/routing-editor-demo.gif)
+
+*Recorded from source (`82cd7c2`) with synthetic aliases and endpoints. Moving the rule changes only the draft, not the running policy.*
+
+<details>
+<summary>Static routing editor screenshot</summary>
+
 ![Visual routing editor showing ordered rules, their target models, and a local decision model](docs/images/routing-editor.png)
 
-*Actual Router dashboard from current source (`3924f68`), using disposable example aliases. The visual editor is not included in the published v0.4.0 package.* [See the routing flow preview](docs/images/routing-flow.png) · [Routing guide](docs/ROUTING.md)
+*Dashboard screenshot from source build `3924f68`, using disposable example aliases.*
+
+</details>
+
+[See the routing flow preview](docs/images/routing-flow.png) · [Routing guide](docs/ROUTING.md)
 
 ## What you can do
 
@@ -70,23 +81,36 @@ later. Use a trusted network or loopback; do not expose Router directly to the i
 
 ## Install Model Router
 
+**Linux compatibility** (x86_64)
+
+- **Tested:** Debian 13, Arch Linux and Fedora 45. The Bash installer installed v0.4.0; the v0.5.0 archive was separately verified and its CLI version checked on all three.
+- **Requirements:** v0.5.0 needs glibc 2.39 or newer. Use Bash, curl, trusted CA certificates, tar/gzip and standard utilities (diffutils for repeat installs). Model endpoints and optional services are configured separately.
+- **Omarchy:** Expected to work because it's Arch-based; not directly tested.
+
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-This installs the published **v0.4.0 CLI**, without a checkout or Rust; it
+This installs the **latest stable published CLI** (currently v0.4.0), without a checkout or Rust; it
 does not start a service. If you already have a model server, follow the
 [release quickstart](docs/SETUP.md#quickstart-with-a-release-binary) to
 configure your first real route.
 [Homebrew and other packages](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) are also available.
 
+[Choose a version or build from source](docs/SETUP.md#choose-an-installation-version).
+
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 
-**No model server yet?** Empty-start onboarding is available in a current
-source build, not in v0.4.0. Follow [Connect your first model server](docs/FIRST-RUN.md)
-to build Router, run `soulsteads-router setup init DIR` and open the local
-console without a configured endpoint. You can register a model server
-when it is ready; until then Router cannot serve inference.
+With a current source build, `soulsteads-router setup connect http://127.0.0.1:8000`
+can discover, verify and configure a running model server in one step.
+Use its printed address, model alias and key file in a local client. To
+pool multiple servers, run `soulsteads-router setup auto URL1 URL2` and
+select the `auto` model in the client. To start with an empty console, use
+`soulsteads-router setup init`.
+[Connect your first model server and try a reply](docs/FIRST-RUN.md).
+Use the [operator console](docs/OPERATOR-CONSOLE.md#configure-and-inspect-auto)
+to choose which local models join Auto, check a client’s options and
+trace a recent routing decision.
 
 ## Guides
 
@@ -108,3 +132,11 @@ This is an early release. Review the [compatibility limits](docs/COMPATIBILITY.m
 and verify your client, model, and route before migrating existing workloads.
 
 <!-- Soulsteads project concept and direction: Scott Glover (scottgl@gmail.com). -->
+
+### Running without the web UI
+
+Pass `--no-web-ui` with the Router configuration, or set
+`SOULSTEADS_WEB_UI=false` (or `0`), to suppress both the loopback dashboard and
+the separately configured operator console. The inference API remains available
+on its configured listener. `true` or `1` retains the default behavior; invalid
+values are rejected. The flag takes precedence over the environment.

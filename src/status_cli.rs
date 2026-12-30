@@ -229,7 +229,13 @@ pub(crate) async fn run(
         policy.config.key_store.as_deref().map(Path::new),
     );
     let value = tokio::time::timeout(Duration::from_secs(8), async {
-        let mut stream = UnixStream::connect(socket).await?;
+        let mut stream = UnixStream::connect(socket).await.map_err(|error| {
+            if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) {
+                std::io::Error::new(error.kind(), "Router is not reachable for this policy. Start Router with the same configuration or check the service status.")
+            } else {
+                error
+            }
+        })?;
         stream.write_all(b"status\n").await?;
         let mut bytes = Vec::new();
         stream

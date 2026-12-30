@@ -11,13 +11,13 @@ from dashboard_http import BINARY, MODEL, ROOT, fixture_backend, reserve_port
 
 
 release = sys.argv[1:] == ["--release"]
-script = (ROOT / "install.sh").read_text()
+script = (ROOT / "scripts/quickstart-demo.sh").read_text()
 
 
 def record_quickstart_call(body):
-    if any(message.get("content") == "Reply with one short greeting."
+    if any(message.get("content") == "Say hello."
            for message in body.get("messages", [])):
-        quickstart_calls.append(True)
+        quickstart_calls.append(body["max_tokens"])
 
 quickstart_calls = []
 with fixture_backend(complete_chat=True, on_chat=record_quickstart_call) as backend, TemporaryDirectory(prefix="rq-") as directory:
@@ -26,7 +26,7 @@ with fixture_backend(complete_chat=True, on_chat=record_quickstart_call) as back
     command = [
         "bash", "-s", "--", *(["--download"] if release else ["--binary", str(BINARY)]),
         "--upstream", f"http://127.0.0.1:{backend}/v1", "--model", MODEL,
-        "--context", "4096", "--state", str(state), "--port", str(reserve_port()), "--check",
+        "--context", "256", "--state", str(state), "--port", str(reserve_port()), "--check",
     ]
     first = subprocess.run(command, input=script, capture_output=True, text=True, timeout=240)
     elapsed = time.monotonic() - start
@@ -40,7 +40,8 @@ with fixture_backend(complete_chat=True, on_chat=record_quickstart_call) as back
     assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
     assert "Verified one completion" in first.stdout, first.stdout
     assert key not in first.stdout and key not in first.stderr
-    assert len(quickstart_calls) == 1
+    # Leave room for reasoning before the visible greeting, in one bounded request.
+    assert quickstart_calls == [128], quickstart_calls
     second = subprocess.run(command, input=script, capture_output=True, text=True, timeout=10)
     assert second.returncode != 0 and "already exists" in second.stderr
     assert key_file.read_text().strip() == key

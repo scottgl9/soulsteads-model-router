@@ -7,6 +7,7 @@ enum Eligibility {
     Eligible,
     AliasDisabled,
     CredentialRoute,
+    CloudNotAllowed,
     AlreadyTried,
     Disabled,
     Context,
@@ -28,6 +29,7 @@ impl Eligibility {
         match reason {
             "alias_disabled" => Self::AliasDisabled,
             "credential_route" => Self::CredentialRoute,
+            "cloud_not_allowed" => Self::CloudNotAllowed,
             "already_tried" => Self::AlreadyTried,
             "disabled" => Self::Disabled,
             "context" => Self::Context,
@@ -49,9 +51,22 @@ enum SelectionReason {
     OnlyEligible,
     OccupancyRank,
     AffinityTie,
+    AffinityPreferred,
+    VelaPreferred,
     PriorityTie,
     RotationTie,
     NoEligible,
+    CapacityExhausted,
+    CapacityChanged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SelectionFailure {
+    Unavailable,
+    Capacity,
+    Changed,
+    QueueExpired,
+    RequestExpired,
 }
 
 pub(super) struct SelectedRoute {
@@ -67,9 +82,13 @@ impl SelectionReason {
             Self::OnlyEligible => "only_eligible",
             Self::OccupancyRank => "occupancy_rank",
             Self::AffinityTie => "affinity_tie",
+            Self::AffinityPreferred => "affinity_preferred",
+            Self::VelaPreferred => "vela_preferred",
             Self::PriorityTie => "priority_tie",
             Self::RotationTie => "rotation_tie",
             Self::NoEligible => "no_eligible",
+            Self::CapacityExhausted => "capacity_exhausted",
+            Self::CapacityChanged => "capacity_changed",
         }
     }
 }
@@ -235,6 +254,9 @@ pub(super) fn route_ineligibility(
     if !missing_capabilities(route, false, needs).is_empty() {
         return Some("capability");
     }
+    if runtime.breaker.is_open(route_idx) {
+        return Some("cooling_down");
+    }
     let observations = runtime.observations.lock().unwrap();
     let obs = &observations[route_idx];
     if !physical_route_ready(runtime, route_idx, &observations) {
@@ -267,19 +289,85 @@ pub(super) fn route_ineligibility(
 
 // Inputs remain explicit to preserve the established route-selection call contract.
 #[allow(clippy::too_many_arguments)]
+/// Cloud routes bill per request and `cloud_allowed` also gates Codex, so a
+/// credential must opt in and name the cloud route explicitly. An empty
+/// `allowed_routes` list (every route) never reaches a cloud route.
+pub(super) fn cloud_route_permitted(
+    kind: config::RouteKind,
+    cloud_allowed: bool,
+    allowed_routes: &[String],
+) -> bool {
+    kind != config::RouteKind::Cloud || (cloud_allowed && !allowed_routes.is_empty())
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RouteSelection<'a> {
+    pub(super) alias_name: &'a str,
+    pub(super) alias: &'a config::Alias,
+    pub(super) stream: bool,
+    pub(super) required_context: u32,
+    pub(super) needs: RequestCapabilities,
+    pub(super) excluded: &'a [usize],
+    pub(super) affinity_key: Option<&'a [u8; 32]>,
+    pub(super) allowed_routes: &'a [String],
+    pub(super) cloud_allowed: bool,
+    pub(super) queue_window: Option<(Instant, Duration)>,
+    pub(super) request_window: Option<(Instant, Duration)>,
+    // Do not alter the endpoint selection behavior of virtual/model policy
+    // targets, even if their target happens to be the generated alias.
+    pub(super) direct_auto: bool,
+}
+
+#[cfg(test)]
 pub(super) fn select_route(
     runtime: &Runtime,
-    alias_name: &str,
-    alias: &config::Alias,
-    stream: bool,
-    required_context: u32,
-    needs: RequestCapabilities,
-    excluded: &[usize],
-    affinity_key: Option<&[u8; 32]>,
-    allowed_routes: &[String],
-) -> Option<SelectedRoute> {
+    request: RouteSelection<'_>,
+) -> std::result::Result<SelectedRoute, SelectionFailure> {
+    select_route_preferred(runtime, request, &[])
+}
+
+pub(super) fn select_route_preferred(
+    runtime: &Runtime,
+    request: RouteSelection<'_>,
+    advisory_routes: &[usize],
+) -> std::result::Result<SelectedRoute, SelectionFailure> {
+    let RouteSelection {
+        alias_name,
+        alias,
+        stream,
+        required_context,
+        needs,
+        excluded,
+        affinity_key,
+        allowed_routes,
+        cloud_allowed,
+        queue_window,
+        request_window,
+        direct_auto,
+    } = request;
+    let auto = direct_auto && runtime.policy.generated_auto_alias.as_deref() == Some(alias_name);
+    let state = |idx: usize| {
+        if auto && runtime.semaphores[idx].is_closed() {
+            Some("not_serving")
+        } else {
+            route_ineligibility(runtime, idx, stream, required_context, needs)
+        }
+    };
+    // Match forwarding's total-before-queue deadline order. Direct auto
+    // must not commit a placement after lock or health-check delay consumes
+    // the request budget; other aliases retain their existing queue contract.
+    let check_deadlines = || {
+        if auto && request_window.is_some_and(|(since, budget)| since.elapsed() >= budget) {
+            Err(SelectionFailure::RequestExpired)
+        } else if queue_window.is_some_and(|(since, wait)| since.elapsed() >= wait) {
+            Err(SelectionFailure::QueueExpired)
+        } else {
+            Ok(())
+        }
+    };
     // Serialize the utilization snapshot, tie rotation, and physical admission.
     let mut selection = runtime.selection.lock().unwrap();
+    check_deadlines()?;
     let now = Instant::now();
     let lease_duration = Duration::from_secs(runtime.policy.config.affinity_lease_seconds);
     if now.duration_since(selection.last_prune) >= Duration::from_secs(60) {
@@ -303,6 +391,9 @@ pub(super) fn select_route(
         }
     });
     let mut audit = SelectionAudit::new();
+    // All authorized auto candidates, including those whose health or
+    // physical availability may change during this bounded selection.
+    let mut auto_scope = Vec::new();
     let mut candidates: Vec<_> = alias
         .routes
         .iter()
@@ -322,13 +413,30 @@ pub(super) fn select_route(
                 record_skip(runtime, alias_name, idx, "credential_route");
                 return None;
             }
+            if !cloud_route_permitted(
+                runtime.policy.routes[idx].config.kind,
+                cloud_allowed,
+                allowed_routes,
+            ) {
+                audit.capture(runtime, idx, entry, preferred, Eligibility::CloudNotAllowed);
+                record_skip(runtime, alias_name, idx, "cloud_not_allowed");
+                return None;
+            }
             if excluded.contains(&idx) {
                 audit.capture(runtime, idx, entry, preferred, Eligibility::AlreadyTried);
                 record_skip(runtime, alias_name, idx, "already_tried");
                 return None;
             }
-            if let Some(reason) = route_ineligibility(runtime, idx, stream, required_context, needs)
-            {
+            if auto {
+                auto_scope.push((idx, entry.priority, entry.fallback_only));
+            }
+            if let Some(reason) = state(idx) {
+                if auto && reason == "full" {
+                    // A lane may be freed between inspection and admission.
+                    // Keep healthy but busy auto candidates for try_acquire.
+                    audit.capture(runtime, idx, entry, preferred, Eligibility::Full);
+                    return Some((idx, entry.priority, entry.fallback_only));
+                }
                 audit.capture(
                     runtime,
                     idx,
@@ -369,24 +477,75 @@ pub(super) fn select_route(
     }
     // A permit may still be consumed by a probe or released by a completed request.
     // Re-rank after a failed acquisition to use the current admission state.
-    while !candidates.is_empty() {
-        candidates.sort_by(|a, b| {
-            let free_a = runtime.semaphores[a.0].available_permits();
-            let free_b = runtime.semaphores[b.0].available_permits();
-            let used_a = runtime.policy.routes[a.0].config.safe_concurrency - free_a;
-            let used_b = runtime.policy.routes[b.0].config.safe_concurrency - free_b;
-            used_a
-                .cmp(&used_b)
-                .then_with(|| free_b.cmp(&free_a))
-                .then_with(|| (preferred != Some(a.0)).cmp(&(preferred != Some(b.0))))
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| selection.last_selected[a.0].cmp(&selection.last_selected[b.0]))
-        });
+    let mut rescanned = false;
+    loop {
+        if candidates.is_empty() {
+            // A bounded recheck closes the common race where a probe or
+            // completed request frees a slot during the first sweep.
+            // No spin or extra queue.
+            if !auto || rescanned || !auto_scope.iter().any(|entry| state(entry.0).is_none()) {
+                break;
+            }
+            rescanned = true;
+            candidates = auto_scope
+                .iter()
+                .copied()
+                .filter(|entry| matches!(state(entry.0), None | Some("full")))
+                .collect();
+            if candidates.is_empty() {
+                break;
+            }
+        }
+        if auto {
+            // Snapshot each candidate once per rank pass. Permit releases
+            // can race with selection, but the comparator must remain
+            // internally consistent; try_acquire is the real authority.
+            candidates.sort_by_cached_key(|(idx, priority, _)| {
+                let free = runtime.semaphores[*idx].available_permits();
+                let used = runtime.policy.routes[*idx].config.safe_concurrency - free;
+                (
+                    preferred != Some(*idx),
+                    !advisory_routes.contains(idx),
+                    used,
+                    std::cmp::Reverse(free),
+                    *priority,
+                    selection.last_selected[*idx],
+                )
+            });
+        } else {
+            candidates.sort_by(|a, b| {
+                let free_a = runtime.semaphores[a.0].available_permits();
+                let free_b = runtime.semaphores[b.0].available_permits();
+                let used_a = runtime.policy.routes[a.0].config.safe_concurrency - free_a;
+                let used_b = runtime.policy.routes[b.0].config.safe_concurrency - free_b;
+                used_a
+                    .cmp(&used_b)
+                    .then_with(|| free_b.cmp(&free_a))
+                    .then_with(|| (preferred != Some(a.0)).cmp(&(preferred != Some(b.0))))
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| selection.last_selected[a.0].cmp(&selection.last_selected[b.0]))
+            });
+        }
         let candidate = candidates.remove(0);
         let (idx, priority, fallback_only) = candidate;
+        check_deadlines()?;
+        if auto
+            && let Some(reason) = state(idx)
+            && reason != "full"
+        {
+            record_skip(runtime, alias_name, idx, reason);
+            audit.update(runtime, idx, Eligibility::from_reason(reason));
+            continue;
+        }
         let reason = candidates
             .first()
             .map_or(SelectionReason::OnlyEligible, |other| {
+                if auto && preferred == Some(idx) && preferred != Some(other.0) {
+                    return SelectionReason::AffinityPreferred;
+                }
+                if auto && advisory_routes.contains(&idx) && !advisory_routes.contains(&other.0) {
+                    return SelectionReason::VelaPreferred;
+                }
                 let free = runtime.semaphores[idx].available_permits();
                 let other_free = runtime.semaphores[other.0].available_permits();
                 if free != other_free
@@ -403,6 +562,23 @@ pub(super) fn select_route(
                 }
             });
         if let Ok(permit) = runtime.semaphores[idx].clone().try_acquire_owned() {
+            check_deadlines()?;
+            if auto
+                && let Some(reason) = state(idx)
+                && reason != "full"
+            {
+                record_skip(runtime, alias_name, idx, reason);
+                audit.update(runtime, idx, Eligibility::from_reason(reason));
+                // The permit is dropped without committing placement.
+                continue;
+            }
+            if auto {
+                audit.update(runtime, idx, Eligibility::Eligible);
+                // Check immediately before the placement commit. If the
+                // request expired, the permit drops without refreshing a
+                // live lease, establishing a new lease or advancing rotation.
+                check_deadlines()?;
+            }
             selection.sequence += 1;
             selection.last_selected[idx] = selection.sequence;
             if let Some(key) = affinity_key {
@@ -448,7 +624,7 @@ pub(super) fn select_route(
             } else {
                 "no_eligible_primary"
             });
-            return Some(SelectedRoute {
+            return Ok(SelectedRoute {
                 idx,
                 permit,
                 reason: reason.name(),
@@ -465,12 +641,64 @@ pub(super) fn select_route(
             candidates.retain(|c| !c.2);
         }
     }
-    audit.emit(
-        runtime,
-        alias_name,
-        excluded.len() + 1,
-        None,
-        SelectionReason::NoEligible,
-    );
-    None
+    check_deadlines()?;
+    // Classify the final authorized/compatible snapshot. If capacity has
+    // changed again, do not report saturation based on the earlier attempts.
+    let mut observed_free = false;
+    let mut observed_full = false;
+    for entry in &auto_scope {
+        match state(entry.0) {
+            None => observed_free = true,
+            Some("full") => observed_full = true,
+            _ => (),
+        }
+    }
+    if auto {
+        check_deadlines()?;
+    }
+    let (failure, reason) = if observed_free {
+        (SelectionFailure::Changed, SelectionReason::CapacityChanged)
+    } else if observed_full {
+        (
+            SelectionFailure::Capacity,
+            SelectionReason::CapacityExhausted,
+        )
+    } else {
+        (SelectionFailure::Unavailable, SelectionReason::NoEligible)
+    };
+    audit.emit(runtime, alias_name, excluded.len() + 1, None, reason);
+    Err(failure)
+}
+
+#[cfg(test)]
+mod cloud_permission_tests {
+    use super::*;
+
+    #[test]
+    fn a_cloud_route_needs_the_opt_in_and_an_explicit_route_list() {
+        let named = vec!["openai-chat".to_string()];
+        let cloud = config::RouteKind::Cloud;
+        assert!(cloud_route_permitted(cloud, true, &named));
+        assert!(
+            !cloud_route_permitted(cloud, false, &named),
+            "no cloud_allowed"
+        );
+        assert!(
+            !cloud_route_permitted(cloud, true, &[]),
+            "empty allowed_routes means every route"
+        );
+        assert!(!cloud_route_permitted(cloud, false, &[]));
+    }
+
+    #[test]
+    fn other_routes_ignore_the_cloud_grant() {
+        for kind in [
+            config::RouteKind::Local,
+            config::RouteKind::Headroom,
+            config::RouteKind::Embedding,
+        ] {
+            assert!(cloud_route_permitted(kind, false, &[]));
+            assert!(cloud_route_permitted(kind, true, &["x".to_string()]));
+        }
+    }
 }

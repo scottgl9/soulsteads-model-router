@@ -4,7 +4,7 @@
 
 Le README anglais fait foi ; en cas de divergence, consultez l’original. Cette traduction n’implique pas une localisation de l’interface du produit.
 
-<!-- English source: README.md at cacafd2832f7e3f8dcfc28d0d3183d1b639a7b41 (blob 293742802eb097ae91df6a2386b7aedc69194aa7). -->
+<!-- English source: README.md at cacafd2832f7 (blob 293742802eb0). -->
 
 ![Model Router – Un seul point d’accès pour vos modèles.](assets/masthead.svg)
 
@@ -87,10 +87,12 @@ Le paquet publié nécessite un serveur de modèles existant pour configurer une
 ## Installer Model Router
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-Cette commande installe l’**interface en ligne de commande v0.4.0** publiée sans copie du dépôt ni Rust ; elle ne démarre pas de service. Si vous disposez déjà d’un serveur de modèles, suivez le [démarrage rapide de la version publiée](docs/SETUP.md#quickstart-with-a-release-binary) pour configurer votre première route réelle. [Homebrew et d’autres paquets](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) sont également disponibles.
+Cette commande installe la **dernière version stable publiée de l’interface en ligne de commande** (actuellement v0.4.0) sans copie du dépôt ni Rust ; elle ne démarre pas de service. Si vous disposez déjà d’un serveur de modèles, suivez le [démarrage rapide de la version publiée](docs/SETUP.md#quickstart-with-a-release-binary) pour configurer votre première route réelle. [Homebrew et d’autres paquets](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) sont également disponibles.
+
+[Choisir une version ou compiler depuis les sources](docs/SETUP.md#choose-an-installation-version).
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 

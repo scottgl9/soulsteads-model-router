@@ -1,6 +1,83 @@
 use super::*;
 use serde_json::json;
 
+// Exercise real SIGTERM in a subprocess owned by this test; the test runner
+// itself must never register or receive the termination signal. No service
+// sockets, credentials, or upstream destinations are involved.
+#[test]
+fn service_shutdown_signal_reaches_all_listeners() {
+    const CHILD: &str = "SOULSTEADS_TEST_SHUTDOWN_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        use std::io::Write;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let shutdown = service_shutdown_signal().unwrap();
+                let early = shutdown.clone();
+                println!("router-shutdown-fixture-ready");
+                std::io::stdout().flush().unwrap();
+                tokio::time::timeout(Duration::from_secs(5), early)
+                    .await
+                    .unwrap();
+                // This listener begins waiting after the first has already
+                // received the signal, as can occur in concurrent server setup.
+                tokio::time::timeout(Duration::from_secs(1), shutdown)
+                    .await
+                    .unwrap();
+            });
+        return;
+    }
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        sync::mpsc,
+    };
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::service_shutdown_signal_reaches_all_listeners",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            if line.contains("router-shutdown-fixture-ready") {
+                let _ = tx.send(());
+            }
+        }
+    });
+    let ready = rx.recv_timeout(Duration::from_secs(10)).is_ok();
+    // SAFETY: this is the live child PID returned by our own Command::spawn,
+    // not a supplied process ID or an unrelated service.
+    let signalled = ready && unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } == 0;
+    let until = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if !signalled || Instant::now() >= until {
+            let _ = child.kill();
+            break child.wait().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    reader.join().unwrap();
+    assert!(
+        ready && signalled && status.success(),
+        "test-owned child must exit successfully after SIGTERM"
+    );
+}
+
 #[tokio::test]
 async fn routing_decision_runs_before_target_under_one_class_permit() {
     let (dir, app) = capacity_test_app();
@@ -617,15 +694,22 @@ fn select_test_route(
 ) -> Option<(usize, OwnedSemaphorePermit)> {
     select_route(
         runtime,
-        "qwen38",
-        &runtime.policy.config.aliases["qwen38"],
-        false,
-        100,
-        RequestCapabilities::default(),
-        &[],
-        key,
-        &[],
+        RouteSelection {
+            alias_name: "qwen38",
+            alias: &runtime.policy.config.aliases["qwen38"],
+            stream: false,
+            required_context: 100,
+            needs: RequestCapabilities::default(),
+            excluded: &[],
+            affinity_key: key,
+            allowed_routes: &[],
+            cloud_allowed: false,
+            queue_window: None,
+            request_window: None,
+            direct_auto: false,
+        },
     )
+    .ok()
     .map(|selected| (selected.idx, selected.permit))
 }
 

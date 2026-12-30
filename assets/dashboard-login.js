@@ -1,7 +1,15 @@
 "use strict";
 
 (async () => {
+  try {
+    const { theme } = JSON.parse(localStorage.getItem("soulsteads.router.display.v1") || "{}");
+    if (theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches)) {
+      document.documentElement.dataset.theme = "dark";
+    }
+  } catch { /* Storage can be unavailable in a private window. */ }
   const setup = document.body.hasAttribute("data-first-run");
+  const grant = document.body.dataset.localGrant || "";
+  const localPending = document.body.hasAttribute("data-local-pending");
   const byId = (id) => document.getElementById(id);
   const form = byId("operator-form");
   const fields = byId("operator-fields");
@@ -26,14 +34,16 @@
       ? (method.value === "password" ? "Create account" : "Complete setup") : "Sign in";
     configureField(username, passwordMode);
     configureField(password, passwordMode);
-    configureField(code, setup);
+    configureField(code, setup && !grant);
     configureField(key, !setup && !passwordMode);
-    byId("setup-fields").hidden = !setup;
+    byId("setup-fields").hidden = !setup || Boolean(grant);
     byId("operator-key-input").hidden = setup || passwordMode;
+    byId("operator-toggle").textContent = passwordMode ? "Use a key instead" : "Use username and password instead";
+    byId("account-hint").hidden = !setup || !passwordMode;
   };
   let pending;
   byId("operator-heading").textContent = setup ? "Create the first owner account" : "Sign in";
-  byId("operator-description").textContent = setup ? "Enter the one-time enrollment code from the Router host to configure your sign-in." : "Sign in to view operator status. Inference API keys are separate.";
+  byId("operator-description").textContent = grant ? "Create your username and password for this Router." : localPending ? "Open the private setup launcher on this computer to create your account, or enter the one-time enrollment code below." : setup ? "Enter the one-time enrollment code from the Router host to configure your sign-in." : "Sign in to view operator status. Inference API keys are separate.";
   byId("operator-submit").textContent = setup ? "Complete setup" : "Sign in";
   password.autocomplete = setup ? "new-password" : "current-password";
   try {
@@ -44,8 +54,10 @@
     method.querySelector('[value="password"]').disabled = !modes.password;
     method.querySelector('[value="both"]').disabled = !(setup && modes.key && modes.password);
     method.querySelector('[value="both"]').hidden = !setup;
-    byId("operator-method-wrap").hidden = !(modes.key && modes.password);
-    method.value = modes.key ? "key" : "password";
+    byId("operator-method-wrap").hidden = Boolean(grant) || !(modes.key && modes.password);
+    byId("operator-toggle").hidden = Boolean(grant) || !(modes.key && modes.password);
+    if (!modes.key && !modes.password) throw new Error();
+    method.value = (grant || (localPending && modes.password)) ? "password" : modes.key ? "key" : "password";
     update();
     fields.disabled = false;
     notice.textContent = "";
@@ -54,6 +66,11 @@
     return;
   }
   method.addEventListener("change", update);
+  byId("operator-toggle").addEventListener("click", () => {
+    method.value = method.value === "key" ? "password" : "key";
+    update();
+    (method.value === "password" ? username : setup ? code : key).focus();
+  });
   const confirm = byId("operator-continue");
   const revealNotice = byId("operator-reveal-notice");
   const revealKey = byId("operator-generated-key");
@@ -90,7 +107,7 @@
     const payload = setup
       ? useKey
         ? { code: code.value, ...(method.value === "both" ? { password_login: credentials } : {}) }
-        : { code: code.value, ...credentials }
+        : { code: grant || code.value, ...credentials }
       : useKey ? { key: key.value } : credentials;
     const endpoint = `/dashboard/${setup ? "setup" : "login"}${useKey ? "/key" : ""}`;
     try {

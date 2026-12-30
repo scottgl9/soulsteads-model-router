@@ -9,23 +9,63 @@
 This guide starts a text-only gateway in the foreground. It does not install a
 model server, migrate an existing client, or replace another gateway.
 
-## Quickstart with a release binary
+## Choose an installation version
 
-Run this from any directory with Bash, Python 3, and an already running
-same-host model server. The server must return success at `/health` and
-support the OpenAI-compatible `/v1/models` and `/v1/chat/completions`
-endpoints. Review the [quickstart script](../install.sh) first if you prefer
-to download it before running.
+Run the optional `bash install.sh` commands from a checkout of this
+repository. The standard installer needs no extra arguments.
+
+The root installer installs the latest stable release on supported Linux or
+macOS by default. It verifies the release's exact `SHA256SUMS` entry before
+extracting and checking the executable. Repeat the same install command to
+update an existing safe executable at `~/.soulsteads/bin/soulsteads-router`.
+An identical executable is left in place. The installer does not change your
+settings or ask you to enroll again. On Linux, it restarts only a matching,
+already running user service after replacing its executable; it never starts
+a stopped service. On macOS or for a service using a separate executable,
+restart it yourself if needed. If you selected a prerelease, use its exact
+tag again to keep it instead of returning to latest stable.
+
+To select a particular published numeric tag or build the official current
+source instead:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash -s -- --upstream http://127.0.0.1:8000/v1 --model YOUR_MODEL_ID --context 8192 --state "$HOME/router-first-run")
+bash install.sh --version v0.4.0
+bash install.sh --source
+```
+
+To try a published prerelease, use its exact tag with `--version`. If builds for other platforms are still pending, the installer needs `jq` to verify GitHub release metadata and install only the available, verified archive for your host. The default remains the latest stable release.
+
+The source option requires Git and the supported Rust build environment.
+Use a private temporary directory outside another Cargo workspace. It
+checks out the exact resolved official main commit, verifies its pinned
+Platform source, and uses the locked root `build.sh`. Neither path is a
+fallback for the other. Use `SOULSTEADS_BIN_DIR` to select an absolute
+user-owned installation directory if you need a separate source build.
+Source builds and custom installation directories refuse to overwrite a
+different executable. Selecting an older release changes the binary, not its
+stored data; use a compatible backup if you need to restore earlier state.
+
+## Quickstart with a release binary
+
+For a normal installation without running the demonstration, follow
+[Install Model Router](../README.md#install-model-router). The separate
+quickstart demonstration configures one existing model server and checks a reply.
+
+Run the [demo script](../scripts/quickstart-demo.sh) from a local checkout with
+Bash and Python 3. The model server on this machine must respond to `/health`,
+`/v1/models` and `/v1/chat/completions`.
+
+```bash
+bash scripts/quickstart-demo.sh --upstream http://127.0.0.1:8000/v1 \
+  --model YOUR_MODEL_ID --context 8192 --state "$HOME/router-first-run"
 ```
 
 Replace the model ID and context limit with those of your server. An installed `soulsteads-router` on PATH is used as-is unless you pass `--download`. Otherwise the script downloads the pinned v0.4.0 Linux x86-64 archive (glibc 2.34+), verifies its SHA-256, and extracts only the executable to the new private state directory. Automatic downloads require Linux x86-64 with glibc 2.34 or newer. On other systems, install a compatible Router separately and pass `--binary /path/to/soulsteads-router`. To use the pinned download even when an installed Router is on PATH, pass `--download`. Nothing is installed to PATH.
 
 The script rejects an occupied port before creating state. It then validates
 the policy, starts on `127.0.0.1:4011`, and confirms the connection belongs to
-the launched Router before sending the key for a text completion. No model
+the launched Router before sending the key for a short greeting. The request
+allows up to 128 tokens so a model can reason before producing visible text. No model
 is downloaded, no login is changed, and no service is installed. The key
 grants only the `local-chat` alias, not operator access; the script shows its
 file location but not its value. Stop with Ctrl-C, or pass `--check` to stop
@@ -66,10 +106,16 @@ server can handle your workload; Soulsteads Router also runs serving probes.
 
 ## 1. Build
 
+From the repository root, `./build.sh` builds the locked release profile and
+reuses Cargo's incremental cache. It does not install anything by default. To
+copy the binary into a directory you explicitly choose, run
+`./build.sh --install-dir /path/to/bin` (requires Python 3). A different existing
+binary is not silently overwritten. `./build.sh --help` lists the options.
+
 From the repository root:
 
 ```sh
-cargo build --release --locked
+./build.sh
 cargo test --locked
 ```
 
@@ -200,16 +246,33 @@ ordinary text.
 
 ## 5. Optional background service
 
-Only do this after the foreground checks pass. The installer uses the current
-absolute executable and the new per-user policy location
+Only do this after the foreground checks pass. By default, the installer uses
+the current absolute executable and the new per-user policy location
 `~/.soulsteads/router/config.yaml` (or an explicit absolute `SOULSTEADS_ROUTER_CONFIG`).
 These service defaults apply to source builds containing this change; the
 published v0.4.0 CLI uses its version-matched setup guide. XDG still selects
 the OS unit directory, not the product configuration directory.
-The installer does not validate the policy or start or restart the service.
+The installer writes the service definition without starting or restarting it.
+For a user service, add `--dashboard` to both install commands below to keep
+the operator console available at `http://127.0.0.1:4012/dashboard`. Choose
+`--dashboard-port 4412` instead to use another free port. The endpoint
+editor is available on generated managed setups. This option checks the
+policy and the two listener ports before writing. Previewing with
+`--dry-run` is read-only and does not require an existing policy.
+
+After starting the service, open the console and use the one-time setup code
+in `dashboard/setup-code` next to the config to create your operator account.
+Keep that code private. Applications connect to the inference port using
+`client.key`. These files are created in your private Router state directory.
+Omit both dashboard options to install an inference-only service.
 On macOS, installing the LaunchAgent also sets it up to start at future logins.
 
-For a user service, first copy the reviewed executable somewhere stable on your
+Choose one installation method. For a versioned Linux package, see
+[Keep a Linux user service across package cleanup](#keep-a-linux-user-service-across-package-cleanup).
+
+### User service from a stable path
+
+First copy the reviewed executable somewhere stable on your
 `PATH` (for example `~/.soulsteads/bin/soulsteads-router`), then run the copy:
 
 ```sh
@@ -252,6 +315,38 @@ systemctl --user enable soulsteads-router.service
 systemctl --user start soulsteads-router.service
 systemctl --user status soulsteads-router.service
 ```
+
+### Keep a Linux user service across package cleanup
+
+If the executable lives in a versioned directory such as the Homebrew Cellar,
+use the following option when installing a new Linux user service. Review the
+preview first. Include your dashboard options in both commands if needed.
+
+```sh
+soulsteads-router service install --user --private-executable --dry-run
+soulsteads-router service install --user --private-executable
+systemctl --user daemon-reload
+```
+
+The installer puts a private copy of the executable and an archive of the
+unit in `~/.soulsteads/services/soulsteads-router/<sha256>/`. The service
+runs this copy even after a package upgrade or cleanup. The Router CLI checks
+the executable digest and compares the unit with its archive before acting
+on the service. Installation does not start or enable it. Use
+`soulsteads-router service start` to run it now. Use
+`soulsteads-router service enable` to start at future logins.
+
+To migrate an existing service or adopt a newer executable, record the current
+policy path, dashboard options and login setting. If Linuxbrew already removed
+the executable, follow the [stopped service recovery instructions](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md#linux-user-services-after-an-upgrade)
+first. Use the CLI that controls the existing service to run
+`soulsteads-router service stop` and `soulsteads-router service uninstall --yes`.
+This keeps your settings, keys and any private copies and archives. If your
+original policy has a custom path, export `SOULSTEADS_ROUTER_CONFIG` first.
+Run the commands above with the reviewed CLI and the same dashboard options.
+Restore the intended startup and login settings after reviewing the new unit.
+
+### Linux system service
 
 For a Linux system service, run the installer as an administrator and select an
 existing non-root account explicitly. It writes only the fixed

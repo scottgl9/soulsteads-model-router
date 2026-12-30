@@ -4,9 +4,22 @@
 
 Use the console to inspect routes, draft configuration changes and sign in as an operator. Its credential and listener are separate from inference traffic. Do not use an inference API key to sign in.
 
-**On this page:** [Choose the sign-in method](#choose-the-sign-in-method) · [Browser onboarding](#browser-onboarding) · [CLI onboarding without a browser](#cli-onboarding-without-a-browser) · [Find the backend behind a model alias](#find-the-backend-behind-a-model-alias) · [Visualize and draft routing policies](#visualize-and-draft-routing-policies) · [Review and activate staged routing changes](#review-and-activate-staged-routing-changes) · [Private HTTPS or SSH access](#private-https-or-ssh-access)
+**On this page:** [Choose the sign-in method](#choose-the-sign-in-method) · [Browser onboarding](#browser-onboarding) · [CLI onboarding without a browser](#cli-onboarding-without-a-browser) · [Customize the workspace](#customize-the-workspace) · [Configure and inspect Auto](#configure-and-inspect-auto) · [Find the backend behind a model alias](#find-the-backend-behind-a-model-alias) · [Visualize and draft routing policies](#visualize-and-draft-routing-policies) · [Review and activate staged routing changes](#review-and-activate-staged-routing-changes) · [Private HTTPS or SSH access](#private-https-or-ssh-access)
 
-The operator console listens on loopback, separately from the inference API. Running it is optional. Set `SOULSTEADS_ROUTER_DASHBOARD_PORT` and `SOULSTEADS_ROUTER_DASHBOARD_STATE_DIR` together. Choose a **nonexistent** state directory under a trusted, writable parent for first run. The service creates the private directory and a one-time `setup-code` file; it does not initialize an existing empty directory. If initialized state is damaged, restore it from backup rather than trying to reinitialize it.
+The operator console listens on loopback, separately from the inference API. Running it is optional. Set `SOULSTEADS_ROUTER_DASHBOARD_PORT` and `SOULSTEADS_ROUTER_DASHBOARD_STATE_DIR` together. Choose a **nonexistent** state directory under a trusted, writable parent for first run. The service creates the private directory and a one-time `setup-code` file; it does not initialize an existing empty directory. If initialized state is damaged, restore it from backup rather than trying to reinitialize it. On a fresh eligible local first-endpoint setup, open the private `open-setup.html` file in that state directory on the Router host to create a username and password. The launcher is one-use and expires after 15 minutes. Use the private `setup-code` if it expires or if you prefer manual enrollment. For user-service installations, `service install --user --dashboard --require-setup-code` retains code-only enrollment; foreground deployments can set `SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE=1`. Existing dashboards, key-only, managed and remote paths remain unchanged.
+
+For an empty managed first-endpoint configuration, a deployment may set
+`SOULSTEADS_ROUTER_FIRST_ALIAS=local-chat` to suggest that alias when a local
+model is selected. It is only a suggestion: the operator can edit it before
+saving. Existing configurations, cloud models and manually edited aliases keep
+their normal behavior. The optional value must be a lowercase alias of 1–58
+letters, digits, hyphens or underscores, starting with a letter or digit;
+`auto` is reserved. An invalid value is rejected when first-endpoint setup is
+enabled for an empty configuration; it is not used for an existing one.
+
+To open the optional Linux native desktop client, run `soulsteads-router app`. The app uses an explicit `--port PORT` first, then `~/.soulsteads/router/desktop.port`, then the installed dashboard configuration. It automatically opens a pending private launcher only when it matches that port; `--open-setup /absolute/path/open-setup.html` selects one explicitly. The desktop client must be installed separately.
+
+For an installed user service, use `soulsteads-router service status` (or `status --json`), `start`, `stop`, `restart`, `enable`, or `disable`. `service uninstall --yes` removes the user service definition and retains Router configuration and data. These controls do not manage system-scope units.
 
 ## Choose the sign-in method
 
@@ -54,6 +67,93 @@ ends its session; locking Manager's Vault prevents new launches and does not
 sign out an existing Router session.
 
 
+### Change the operator sign-in
+
+Open **Account settings** and enter the current password, the username you
+want to use, and the new password twice. Saving ends every browser session.
+Existing operator keys and inference credentials remain usable.
+
+For a stopped dashboard, use `dashboard change-owner-stdin STATE_DIR` with a
+private pipe containing a JSON object with the string fields `current_password`,
+`username`, `password` and `confirmation`. `STATE_DIR` is the configured dashboard
+state directory. Restart Router and sign in with the updated credentials.
+
+
+## Customize the workspace
+
+Open **Overview** to check route availability. Select a count to filter
+**Routes**. Switch **Route usage** between the last five minutes and the
+lifetime of the current counters. A retried request can make multiple attempts.
+
+- Use **Sections** on narrow screens. **All panels** keeps the entire reference
+  on one page. Copy a section URL to return to that view after signing in.
+- Press **Ctrl+K** or **⌘K** to find a section, route, alias or policy.
+  Use the arrow keys and Enter to open a result. Press **/** to focus
+  the visible search field or open the finder.
+- Use **Console preferences** beside the search button to choose appearance,
+  spacing, startup section, route layout, event count and refresh interval.
+  Save to remember these choices in this browser. **Restore defaults** followed
+  by **Save preferences** clears them. A private window with storage blocked
+  applies changes for the current tab.
+- Status refresh defaults to every five seconds in an account session and
+  manual for bearer access. Polling pauses in hidden tabs. These settings
+  affect how frequently the console reads status. **Settings storage**
+  controls the separate backend health and affinity intervals.
+
+The console only saves the preset display choices in browser storage. Search
+terms, request IDs, endpoint addresses, credentials and drafts stay out of it.
+
+Use **Recent probes** to filter for last failures or sort by latency.
+In **Request telemetry**, narrow the time window, stage or route, then
+select **Trace request** to see every retained stage for that request ID,
+including stages outside the filters. Records can expire while the view is
+open. Prompts and model responses stay out of the timeline.
+
+## Configure and inspect Auto
+
+Clients can send `auto` as a chat model ID to use the local pool. Open
+**Auto mode** to check the running alias, context limit, available routes,
+streaming, tools and optional Vela preferences. A read-only session can
+inspect eligibility. A manually defined alias that uses the same name has
+its own mappings and takes precedence.
+
+![Auto mode shows one available route, one reserved for direct requests and a pending restart.](images/auto-mode.png)
+
+This example uses two test endpoints. The router currently accepts 8,192
+tokens. The saved limit of 4,096 takes effect after a restart.
+
+1. Under **Which routes can serve a request?**, choose a client grant,
+   enter the estimated total input and output tokens, and select any
+   required features. Each row explains availability, including direct-only
+   endpoints and busy routes. This check uses the current snapshot. It
+   sends no prompt, makes no model call and reserves no slot. Affinity,
+   rate limits, live load and policy rules can change the actual decision.
+2. For a [managed local setup](FIRST-RUN.md#route-requests-automatically),
+   choose **Configure Auto**. Select the endpoints to include and compare
+   context limits. **Use suggested** keeps all selected local models in
+   range up to 32,768 tokens. **Largest context** can leave smaller models
+   out. Clearing a checkbox reserves that endpoint for direct requests.
+   Compatible new local endpoints join by default. The setup client's
+   shared concurrency limit counts each local endpoint once, so
+   direct-only lanes remain available when the Auto pool is full (up to
+   1,024 total local lanes).
+3. Check the impact before choosing **Save auto settings**. At least one
+   local text endpoint must fit. Change any saved Vela topic pointing to a
+   departing endpoint first. Disabling Auto removes its Vela preference
+   and preserves the direct-only choices. The same draft appears in
+   **Model endpoints**. **Undo Auto edits** reverts to the saved pool.
+4. Compare **Running now** with the saved status. **Refresh settings**
+   rereads the file and asks before discarding edits. If another operator
+   saved first, refresh and review the newer settings. Restart Router to
+   activate saved changes, then check the pool again.
+5. Send a request from the client and expand **Why this model?** under
+   **Recent Auto decisions**. Each route retains its latest managed
+   receipt for up to five minutes. A later direct request can replace an
+   Auto receipt. Use **Trace request** when its events are still available.
+
+For CLI equivalents, context limits and Vela privacy settings, see
+[Route requests automatically](FIRST-RUN.md#route-requests-automatically).
+
 ## Find the backend behind a model alias
 
 Open **Model aliases & endpoints** to see the configured local mappings: client-facing alias → router route → upstream model ID and physical API base URL. Search by alias, route, model ID, or address. Each route shows its priority and whether it is primary, fallback-only, or disabled for that alias. All routes for a matching alias remain visible so you can compare them. For a proxied route, the proxy endpoint is distinct from its configured physical route and endpoint. **Inspect route** shows the same mapping alongside the route's current health and probe results.
@@ -77,7 +177,7 @@ Use the routing diagram in this order:
 To draft a policy in a signed-in operator session:
 
 1. Choose **New routing policy draft**. The visual editor shows the request, ordered rules, model targets and decision/default branch as you work.
-2. Change mode or default target, add/remove/reorder rules and choose each destination on the diagram. Select **Edit conditions** for the detailed rule fields.
+2. Choose a mode and a default target, then add or reorder rules. **Rule template** can start a rule for tools, image input, streaming, large requests or the Responses endpoint. Duplicate a rule to try another destination. Use **Edit conditions** to check every match before validation.
 3. Optionally configure a managed local decision model, its candidate aliases, timeout and guidance. Switching to Shadow keeps the settings in the export but never calls the model. To remove them, clear **Configure local decision model**.
 
 A draft does not create backend connections or credentials.

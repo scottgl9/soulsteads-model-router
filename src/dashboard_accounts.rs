@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -24,10 +24,39 @@ pub(super) enum LoginError {
     Internal,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PasswordChange {
+    pub(super) current_password: String,
+    pub(super) username: String,
+    pub(super) password: String,
+    pub(super) confirmation: String,
+}
+
+fn valid_password_credentials(username: &str, password: &str) -> bool {
+    (3..=64).contains(&username.len())
+        && username
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        && password.chars().count() >= 12
+        && password.len() <= 1024
+}
+
+fn password_verifier(password: &str) -> std::result::Result<String, LoginError> {
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).map_err(|_| LoginError::Internal)?;
+    let salt = SaltString::encode_b64(&salt).map_err(|_| LoginError::Internal)?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|_| LoginError::Internal)
+}
+
 pub(super) struct Accounts {
     db: Connection,
     code_file: PathBuf,
     _directory_lock: File,
+    new: bool,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -120,6 +149,7 @@ impl Accounts {
             db,
             code_file,
             _directory_lock: directory_lock,
+            new,
         };
         if accounts.needs_setup()? {
             private(&accounts.code_file, false)?;
@@ -128,6 +158,38 @@ impl Accounts {
             accounts.remove_code();
         }
         Ok(accounts)
+    }
+
+    pub(super) fn is_new(&self) -> bool {
+        self.new
+    }
+
+    // The browser verifies the local grant before calling this. A host setup
+    // command can call it directly while holding the private directory lock.
+    pub(super) fn setup_local(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> std::result::Result<(), LoginError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(&self.code_file)
+            .map_err(|_| LoginError::Internal)?;
+        let meta = file.metadata().map_err(|_| LoginError::Internal)?;
+        if !meta.is_file()
+            || meta.uid() != unsafe { libc::geteuid() }
+            || meta.mode() & 0o077 != 0
+            || meta.nlink() != 1
+            || meta.len() > 128
+        {
+            return Err(LoginError::Internal);
+        }
+        let mut code = String::new();
+        file.take(129)
+            .read_to_string(&mut code)
+            .map_err(|_| LoginError::Internal)?;
+        self.setup(code.trim_end_matches('\n'), username, password)
     }
 
     pub(super) fn needs_setup(&self) -> rusqlite::Result<bool> {
@@ -175,13 +237,7 @@ impl Accounts {
         if !self.needs_setup().map_err(|_| Internal)? {
             return Err(AlreadyConfigured);
         }
-        if password_login.is_some()
-            && (!(3..=64).contains(&username.len())
-                || !username
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                || password.chars().count() < 12
-                || password.len() > 1024)
+        if password_login.is_some() && !valid_password_credentials(username, password)
             || code.len() != 43
         {
             return Err(Invalid);
@@ -200,14 +256,8 @@ impl Accounts {
         )) {
             return Err(Invalid);
         }
-        let mut salt = [0u8; 16];
-        getrandom::fill(&mut salt).map_err(|_| Internal)?;
         let verifier = if password_login.is_some() {
-            let salt = SaltString::encode_b64(&salt).map_err(|_| Internal)?;
-            Argon2::default()
-                .hash_password(password.as_bytes(), &salt)
-                .map_err(|_| Internal)?
-                .to_string()
+            password_verifier(password)?
         } else {
             "!".to_string()
         };
@@ -232,6 +282,26 @@ impl Accounts {
         Ok(())
     }
 
+    fn key_configured(&self) -> rusqlite::Result<bool> {
+        self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='operator_key')",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub(super) fn password_username(&self) -> rusqlite::Result<Option<String>> {
+        self.db.query_row(
+            "SELECT CASE WHEN username != '@key-only' THEN username END FROM operator WHERE slot = 1",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub(super) fn configured_methods(&self) -> rusqlite::Result<(bool, bool)> {
+        Ok((self.key_configured()?, self.password_username()?.is_some()))
+    }
+
     pub(super) fn login_key(&self, key: &str) -> std::result::Result<(), LoginError> {
         use LoginError::*;
         if key.len() != 43
@@ -241,10 +311,7 @@ impl Accounts {
         {
             return Err(Invalid);
         }
-        let exists: bool = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='operator_key')", [], |r| r.get(0),
-        ).map_err(|_| Internal)?;
-        if !exists {
+        if !self.key_configured().map_err(|_| Internal)? {
             return Err(Invalid);
         }
         let expected: Vec<u8> = self
@@ -261,6 +328,30 @@ impl Accounts {
         } else {
             Err(Invalid)
         }
+    }
+
+    pub(super) fn change_password(
+        &self,
+        change: &PasswordChange,
+    ) -> std::result::Result<(), LoginError> {
+        use LoginError::*;
+        if change.password != change.confirmation
+            || !valid_password_credentials(&change.username, &change.password)
+        {
+            return Err(Invalid);
+        }
+        let Some(current) = self.password_username().map_err(|_| Internal)? else {
+            return Err(Invalid);
+        };
+        self.login(&current, &change.current_password)?;
+        let verifier = password_verifier(&change.password)?;
+        self.db
+            .execute(
+                "UPDATE operator SET username = ?1, password_hash = ?2 WHERE slot = 1",
+                params![change.username, verifier],
+            )
+            .map_err(|_| Internal)?;
+        Ok(())
     }
 
     pub(super) fn login(
@@ -292,5 +383,42 @@ impl Accounts {
         } else {
             Err(Invalid)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_password_preserves_the_operator_key() {
+        let root = tempfile::tempdir().unwrap();
+        let accounts = Accounts::open(&root.path().join("dashboard")).unwrap();
+        let code = fs::read_to_string(&accounts.code_file).unwrap();
+        let key = random_token().unwrap();
+        accounts
+            .setup_key(
+                code.trim(),
+                Some(("owner", "original fixture phrase")),
+                digest(&key),
+            )
+            .unwrap();
+        let mut change = PasswordChange {
+            current_password: "wrong fixture phrase".into(),
+            username: "new-owner".into(),
+            password: "replacement fixture phrase".into(),
+            confirmation: "replacement fixture phrase".into(),
+        };
+        assert_eq!(accounts.change_password(&change), Err(LoginError::Invalid));
+        change.current_password = "original fixture phrase".into();
+        accounts.change_password(&change).unwrap();
+        assert_eq!(
+            accounts.login("owner", "original fixture phrase"),
+            Err(LoginError::Invalid)
+        );
+        accounts
+            .login("new-owner", "replacement fixture phrase")
+            .unwrap();
+        accounts.login_key(&key).unwrap();
     }
 }

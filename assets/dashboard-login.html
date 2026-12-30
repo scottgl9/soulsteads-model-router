@@ -7,42 +7,31 @@
   <link rel="icon" href="/favicon.png" type="image/png">
   <link rel="stylesheet" href="/assets/dashboard.css">
   <script src="/assets/dashboard-login.js" defer></script>
-<style id="soulsteads-gateway-theme">
-:root {
-  color-scheme: light;
-  --canvas: #f3f5f7; --surface: #fff; --text: #152333;
-  --secondary: #526274; --border: #d8e0e8; --accent: #146254;
-  --accent-hover: #0d5146; --soft: #e8f3ef; --focus: #1261c1;
-  --rail: #132131; --card-radius: .75rem;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-html { background: var(--canvas); }
-body { margin: 0; background: var(--canvas); color: var(--text); font-family: inherit; line-height: 1.5; }
-header, nav, aside { color: var(--text); }
-body { background: var(--canvas) !important; color: var(--text) !important; }
-aside, [class*="sidebar"], [class*="rail"] { background: var(--rail); color: #fff; }
-aside a, [class*="sidebar"] a, [class*="rail"] a { color: #fff; }
-main, article, .card, .panel, .modal, .dialog { background-color: var(--surface); border: 1px solid var(--border); }
-button, input[type="submit"], input[type="button"] { background-color: var(--accent); color: #fff; border: 1px solid var(--accent); border-radius: .5rem; }
-button:hover, input[type="submit"]:hover, input[type="button"]:hover { background-color: var(--accent-hover); color: #fff; }
-main, section, article, form, .card, .panel, .modal, .dialog { color: var(--text); }
-main, article, .card, .panel, .modal, .dialog, form { border-radius: var(--card-radius); }
-a { color: var(--accent); }
-a:hover, button:hover { color: var(--accent-hover); }
-button, input, select, textarea { font: inherit; }
-button, input[type="submit"], input[type="button"] { min-height: 2.5rem; }
-button, [role="button"], input[type="submit"], input[type="button"] { cursor: pointer; }
-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-input, select, textarea { color: var(--text); background: var(--surface); border-color: var(--border); }
-::placeholder { color: var(--secondary); opacity: 1; }
-@media (max-width: 640px) { body { overflow-wrap: anywhere; } main { width: auto; max-width: 100%; } table { display: block; max-width: 100%; overflow-x: auto; } button, input[type="submit"] { max-width: 100%; } }
-</style>
 </head>
 <body class="operator-auth-page">
   <main class="operator-auth">
     <section class="panel operator-card" aria-labelledby="operator-heading">
-      <p class="eyebrow operator-brand"><img src="/favicon.png" width="32" height="32" alt=""> Soulsteads Model Router</p>
-      <h1 id="operator-heading">Sign in</h1>
+      <div class="auth-brand">
+        <p class="operator-brand"><img src="/favicon.png" width="32" height="32" alt=""><span><span class="suite-label">Soulsteads</span><strong>Model Router</strong></span></p>
+        <svg class="route-art" viewBox="0 0 330 224" fill="none" aria-hidden="true">
+          <defs>
+            <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#88adbb" opacity=".35"/></pattern>
+          </defs>
+          <rect width="330" height="224" fill="url(#dots)"/>
+          <g stroke-width="2" stroke="#658494"><path d="M34 112h104q20 0 20-20V60q0-20 20-20h108M158 112h128M158 112v52q0 20 20 20h108"/></g>
+          <path d="M34 112h104q20 0 20-20V60q0-20 20-20h108" stroke="#ffcf72" stroke-width="3"/>
+          <g stroke="#a0e4ce" stroke-width="2" fill="#173343">
+            <rect x="13" y="93" width="38" height="38" rx="11"/><rect x="135" y="89" width="46" height="46" rx="14"/>
+            <rect x="269" y="94" width="36" height="36" rx="10"/><rect x="269" y="166" width="36" height="36" rx="10"/>
+            <rect x="269" y="22" width="36" height="36" rx="10" stroke="#ffcf72"/>
+          </g>
+          <g stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m26 104 8 8-8 8m9 0h5M147 112h10q4 0 4-4t4-4h4m-12 8q4 0 4 4t4 4h4m111-12h14m-14 8h9m-9 64h14m-14 8h9"/></g>
+          <g fill="#ffcf72"><circle cx="287" cy="40" r="6"/><circle cx="99" cy="112" r="4"/><circle cx="220" cy="40" r="4"/></g>
+        </svg>
+        <p class="auth-context">Manage model endpoints, routing rules and request activity.</p>
+      </div>
+      <div class="auth-form-area">
+      <div class="auth-heading"><p class="eyebrow">Operator access</p><h1 id="operator-heading">Sign in</h1></div>
       <p id="operator-description">Sign in to view router status. Inference API keys are separate.</p>
       <form id="operator-form">
         <fieldset id="operator-fields" disabled>
@@ -66,7 +55,11 @@ input, select, textarea { color: var(--text); background: var(--surface); border
           <input id="username" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="64" required>
           <label for="password">Password</label>
           <input id="password" type="password" autocomplete="current-password" maxlength="1024" required>
-          <button id="operator-submit" type="submit">Sign in</button>
+          <p id="account-hint" class="subtle" hidden>Use a username of 3–64 characters and a password of at least 12 characters.</p>
+          <div class="operator-actions">
+            <button id="operator-submit" type="submit">Sign in</button>
+            <button id="operator-toggle" type="button">Use a key instead</button>
+          </div>
         </fieldset>
       </form>
     <section id="operator-reveal" aria-labelledby="operator-reveal-title" hidden>
@@ -80,6 +73,7 @@ input, select, textarea { color: var(--text); background: var(--surface); border
       <p id="operator-notice" role="status"></p>
       <p id="operator-startup-notice">If sign-in does not load, try reloading this page.</p>
       <noscript><p>JavaScript is required to sign in.</p></noscript>
+      </div>
     </section>
   </main>
 </body>

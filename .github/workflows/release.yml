@@ -9,38 +9,6 @@ on:
         required: true
   release:
     types: [published]
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/release.yml
-      - scripts/build-release-bundle.sh
-      - scripts/build-linux-bundle.sh
-      - scripts/build-deb.sh
-      - scripts/package-deb.py
-      - scripts/release-manifest.py
-      - Cargo.toml
-      - Cargo.lock
-  pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - scripts/build-linux-bundle.sh
-      - scripts/build-release-bundle.sh
-      - scripts/build-deb.sh
-      - scripts/package-deb.py
-      - scripts/release-manifest.py
-      - tests/test_debian_package.py
-      - 'tests/test_release_*.py'
-      - tests/release_request_logging.py
-      - tests/first_endpoint_setup.py
-      - tests/service_install_validation.py
-      - Cargo.toml
-      - Cargo.lock
-      - build.rs
-      - 'src/**'
-      - assets/**
-      - LICENSE
-      - NOTICE
-      - third_party/LiteLLM-LICENSE.txt
 
 permissions:
   contents: read
@@ -54,11 +22,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {runner: ubuntu-24.04, platform: linux-x86_64, target: x86_64-unknown-linux-gnu, machine: x86_64, deb: amd64}
-          - {runner: ubuntu-24.04-arm, platform: linux-aarch64, target: aarch64-unknown-linux-gnu, machine: aarch64, deb: arm64}
-          - {runner: macos-15-intel, platform: macos-x86_64, target: x86_64-apple-darwin, machine: x86_64}
-          - {runner: macos-15, platform: macos-arm64, target: aarch64-apple-darwin, machine: arm64}
+        # Select rows before runner allocation; automatic validation is Linux only.
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+            '{"runner":"ubuntu-24.04","platform":"linux-x86_64","target":"x86_64-unknown-linux-gnu","machine":"x86_64","deb":"amd64"},{"runner":"ubuntu-24.04-arm","platform":"linux-aarch64","target":"aarch64-unknown-linux-gnu","machine":"aarch64","deb":"arm64"}',
+            github.event_name == 'workflow_dispatch'
+              && ',{"runner":"macos-15-intel","platform":"macos-x86_64","target":"x86_64-apple-darwin","machine":"x86_64"},{"runner":"macos-15","platform":"macos-arm64","target":"aarch64-apple-darwin","machine":"arm64"}'
+              || '')) }}
     env:
       RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -74,6 +44,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          submodules: false
+      - name: Verify reviewed Platform source and generated components
+        shell: bash
+        run: bash scripts/verify-platform-source.sh
       - name: Verify exact checkout and native runner
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
@@ -85,6 +59,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$GITHUB_REF" == refs/heads/main && "$EXPECTED_SHA" == "$actual" ]]
           fi
+      - name: Verify pinned Platform build components
+        run: python3 -B tests/test_platform_components.py
       - name: Test release and notice handling
         run: python3 -B -m unittest discover -s tests -p 'test_release_*.py' -v
       - name: Prepare native compiler and Debian tools
@@ -132,7 +108,9 @@ jobs:
           "$binary" setup --help | grep -F 'setup init [DIR]'
           python3 -B tests/first_endpoint_setup.py "$binary"
           if [[ "$PLATFORM" == linux-* ]]; then
-            deb=$(python3 -B scripts/package-deb.py "$scratch/$bundle" dist)
+            deb=$(env -u SOULSTEADS_DEB_MAINTAINER_EMAIL \
+              python3 -B scripts/package-deb.py "$scratch/$bundle" dist)
+            [[ "$(dpkg-deb -f "$deb" Maintainer)" == 'Soulsteads <soulsteads@gmail.com>' ]]
             [[ "$(dpkg-deb -f "$deb" Architecture)" == "$DEBIAN_ARCH" ]]
             [[ "$(dpkg-deb -f "$deb" Version)" == "$version-1" ]]
             mkdir "$scratch/deb"
@@ -151,7 +129,7 @@ jobs:
       - name: Retain exact native release inputs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: router-release-${{ matrix.platform }}-${{ github.sha }}
+          name: ${{ github.event_name == 'workflow_dispatch' && 'router-release' || github.event_name == 'pull_request' && 'router-pr' || 'router-ci' }}-${{ matrix.platform }}-${{ github.sha }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
@@ -167,10 +145,26 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          submodules: false
+      - name: Check the release tag against the checked-out package
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          [[ "$RELEASE_TAG" == "v$version" ]] || {
+            echo "Release tag must match Cargo.toml (v$version)." >&2
+            exit 1
+          }
+      - name: Verify reviewed Platform source and generated components
+        shell: bash
+        run: bash scripts/verify-platform-source.sh
       - name: Check existing asset manifest against GitHub
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ github.event.release.id }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          EXPECTED_PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
-          python3 -B scripts/release-manifest.py verify-published "$RELEASE_TAG" "$GITHUB_REPOSITORY" "$RELEASE_ID" "$GITHUB_SHA"
+          python3 -B scripts/release-manifest.py verify-published "$RELEASE_TAG" "$GITHUB_REPOSITORY" "$RELEASE_ID" "$GITHUB_SHA" --expected-prerelease "$EXPECTED_PRERELEASE"

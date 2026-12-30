@@ -41,10 +41,77 @@ try {
   await page.getByRole("button", { name: "Create account" }).click();
   await page.getByRole("heading", { name: "Operator session" }).waitFor();
   await page.getByText("Connected", { exact: true }).waitFor();
+  const allPanels = page.getByRole("navigation", {name:"Dashboard sections"}).getByRole("link",{name:"All panels",exact:true});
+  if(!await allPanels.isVisible()) await page.getByRole("button",{name:"Sections",exact:true}).click();
+  await allPanels.click();
+  await page.waitForFunction(()=>location.hash==="#all-heading");
   assert.equal(await page.getByLabel("Bearer key").isVisible(), false);
   const session = (await context.cookies()).find((cookie) => cookie.name === "soulsteads_router_dashboard");
   assert.ok(session?.httpOnly && session.sameSite === "Strict" && session.path === "/dashboard");
   assert.equal(await page.evaluate(() => document.cookie.includes("soulsteads_router_dashboard")), false);
+
+  // An independent tab may inspect or cancel its own review without
+  // replacing the original tab's approval or exposing the CLI receipt.
+  const pane = page.locator("#storage-panel");
+  const reviewStorage = async (tab) => {
+    const reply = tab.waitForResponse(response => response.url() === origin + "/dashboard/storage/preview");
+    await tab.locator("#storage-panel").getByRole("button", {name: "Save in SQLite"}).click();
+    const {ticket, plan} = await (await reply).json();
+    assert.ok(ticket && plan.backend === "sqlite" && !("confirmation" in plan));
+    await tab.locator("#storage-panel").getByRole("button", {name:"Confirm changes"}).waitFor();
+    assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    return ticket;
+  };
+  const ticket = await reviewStorage(page);
+  const parallel = await context.newPage();
+  await parallel.goto(origin + "/dashboard#storage-heading");
+  assert.notEqual(await reviewStorage(parallel), ticket);
+  const canceled = parallel.waitForResponse(r => r.url() === origin + "/dashboard/storage/cancel");
+  await parallel.locator("#storage-panel").getByRole("button", {name: "Cancel", exact:true}).click();
+  assert.equal((await canceled).status(), 204);
+  await parallel.close();
+  await pane.getByRole("button", { name: "Confirm changes" }).click();
+  await pane.getByText("Local SQLite", {exact: true}).waitFor();
+  const replay = await page.evaluate(async ticket => (await fetch("/dashboard/storage/apply", {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ticket})
+  })).status, ticket);
+  assert.equal(replay, 409);
+  console.log("Mobile storage review, simultaneous tabs, cancellation and single-use apply passed");
+
+  // Optional, disposable loopback profile. No local database or credentials
+  // are needed to run the ordinary dashboard suite.
+  if (process.env.SOULSTEADS_TEST_ROUTER_POSTGRES) {
+    const db = JSON.parse(readFileSync(process.env.SOULSTEADS_TEST_ROUTER_POSTGRES, "utf8"));
+    assert.equal(db.host, "127.0.0.1");
+    const scope = "router-test-" + crypto.randomUUID();
+    await pane.getByRole("button", {name: "Connect PostgreSQL"}).click();
+    for (const [label, value] of [["Database host", db.host], ["Port", db.port],
+      ["Database name", db.database], ["Shared scope", scope]]) {
+      await pane.getByLabel(label, {exact:true}).fill(String(value));
+    }
+    await pane.getByText("Private certificate authority", {exact:true}).click();
+    await pane.getByLabel("CA certificate").setInputFiles({
+      name: "fixture.pem", mimeType: "application/x-pem-file", buffer: Buffer.from(db.ca_pem),
+    });
+    const password = pane.getByLabel("Database password");
+    assert.equal(await password.getAttribute("type"), "password");
+    await password.fill(db.password);
+    const preview = page.waitForResponse(r => r.url() === origin + "/dashboard/storage/preview");
+    await pane.getByRole("button", {name:"Review connection"}).click();
+    const body = await (await preview).text();
+    assert.ok(!body.includes(db.password) && !body.includes(db.ca_pem) && !body.includes("confirmation"));
+    const confirm = pane.getByRole("button", {name:"Confirm changes"});
+    await confirm.waitFor();
+    assert.ok((await pane.innerText()).includes(scope));
+    assert.equal(await password.count(), 0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await confirm.click();
+    await pane.getByText("Shared PostgreSQL", {exact:true}).waitFor();
+    await pane.getByRole("button", {name:"Switch to SQLite"}).click();
+    await confirm.click();
+    await pane.getByText("Local SQLite", {exact:true}).waitFor();
+    console.log("Mobile PostgreSQL with a private CA, redacted preview and SQLite return passed");
+  }
 
   const status = `${origin}/dashboard/status`;
   const activePolicyCard = page.locator(".routing-policy").filter({has: page.getByRole("heading", {name: "smart-chat", exact: true})});
@@ -288,7 +355,13 @@ try {
   await page.getByRole("heading", { name: "Sign in" }).waitFor();
   assert.equal(await page.getByLabel("One-time enrollment code").isVisible(), false);
   assert.equal((await context.cookies(`${origin}/dashboard`)).length, 0);
-  await page.getByLabel("Sign-in method").selectOption("password");
+  await page.locator("#operator-fields:enabled").waitFor();
+  if (await page.getByLabel("Sign-in method").isVisible()) {
+    await page.getByLabel("Sign-in method").selectOption("password");
+  } else {
+    assert.equal(await page.locator("#operator-method").inputValue(), "password",
+      "a password-only account is already on the password form");
+  }
   assert.equal(await page.locator("#operator-notice").textContent(), "");
   assert.equal(await page.locator("#operator-fields").evaluate((fieldset) => fieldset.disabled), false);
   assert.equal(await page.getByRole("button", {name: "Sign in"}).isEnabled(), true);

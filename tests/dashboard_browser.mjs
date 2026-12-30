@@ -11,9 +11,17 @@ const { chromium } = await import(playwrightModule ? pathToFileURL(playwrightMod
 const chromiumPath = process.env.SOULSTEADS_CHROMIUM;
 const profileRoot = await mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), "dashboard-chromium-"));
 const seen = [];
+async function showAllPanels(page) {
+  const nav = page.getByRole("navigation", {name:"Dashboard sections"});
+  const all = nav.getByRole("link", {name:"All panels", exact:true});
+  if (!await all.isVisible()) await page.getByRole("button", {name:"Sections", exact:true}).click();
+  await all.click();
+  await page.waitForFunction(() => location.hash === "#all-heading"
+    && document.querySelector("#operator-nav a[aria-current]")?.hash === location.hash);
+}
 let context;
 try {
-  context = await chromium.launchPersistentContext(profileRoot, { executablePath: chromiumPath, headless: true });
+  context = await chromium.launchPersistentContext(profileRoot, { executablePath: chromiumPath, headless: true, chromiumSandbox: process.env.SOULSTEADS_CHROMIUM_SANDBOX === "1" });
   const offline = await context.newPage();
   await offline.route(`${base}/assets/dashboard.js`, (route) => route.abort());
   await offline.goto(`${base}/dashboard`);
@@ -31,9 +39,9 @@ try {
   await live.getByRole("button", { name: "Connect", exact: true }).waitFor();
   const nav = live.getByRole("navigation", { name: "Dashboard sections" });
   assert.deepEqual((await nav.getByRole("link").allTextContents()).map((text) => text.trim()), [
-    "Overview", "Routes", "Routing policies", "Model aliases", "Recent probes", "Policy & affinity",
+    "Overview", "Routes", "Routing policies", "Model aliases", "Recent probes", "Request telemetry", "Policy & affinity", "All panels",
   ]);
-  assert.equal(await nav.locator('svg[aria-hidden="true"]').count(), 6);
+  assert.equal(await nav.locator('a:not([hidden]) svg[aria-hidden="true"]').count(), 8);
   const navBounds = await nav.boundingBox();
   assert.ok(navBounds.x + navBounds.width < (await live.locator("main").boundingBox()).x);
   const overviewLink = nav.getByRole("link", { name: "Overview", exact: true });
@@ -41,11 +49,17 @@ try {
   assert.equal(await overviewLink.getAttribute("aria-current"), "location");
   await aliasesLink.press("Enter");
   await live.waitForFunction(() => document.querySelector("#operator-nav a[aria-current]")?.hash === "#alias-heading");
+  assert.ok(await live.locator("#alias-heading").isVisible());
+  assert.equal(await live.locator("#routes-heading").isVisible(), false);
+  assert.equal(await live.locator("#alias-heading").evaluate(el => el === document.activeElement), true);
   await live.goBack();
   await live.waitForFunction(() => document.querySelector("#operator-nav a[aria-current]")?.hash === "#overview-heading");
   await live.locator("#operator-key").fill(operatorKey);
   await live.locator("#connect-button").click();
   await assertStatus(live, "Connected");
+  // Existing multi-panel assertions remain in the actual one-page
+  // reference view, while the default is the focused overview.
+  await showAllPanels(live);
   const livePolicy = live.locator(".routing-policy").filter({has: live.getByRole("heading", {name: "smart-chat", exact: true})});
   await livePolicy.getByText("Detailed selection order", {exact: true}).click();
   const selectionMap = live.getByRole("list", { name: "Selection order for smart-chat" });
@@ -182,7 +196,28 @@ try {
         { name: "zeta-unobserved", priority: 1, fallback_only: false, enabled: true },
       ] },
     },
-    credentials: { "private-operator-name": { class: "private-class", operator: true, aliases: { "private-alias": [] } } },
+    credentials: {
+      "private-operator-name": { class: "private-class", operator: true, aliases: {
+        "private-alias": [], "choose": [{route:"alpha-healthy"}, {route:"beta-full"}],
+      } },
+      restricted: { aliases: { choose: [{route:"beta-full"}] } },
+    },
+    auto_selection: {
+      mode: "active", name: "choose", context_limit: 4096, streaming: true, tools: true,
+      preferences: {code:"coding", write:null, general:null},
+      routes: {
+        "alpha-healthy": {included:true, context_limit:8192, streaming:true, tools:false, reason:null},
+        "beta-full": {included:true, context_limit:4096, streaming:true, tools:true, reason:"full"},
+        "gamma-degraded": {included:false, context_limit:2048, streaming:false, tools:false, reason:"context"},
+      },
+    },
+    realtime_telemetry: {
+      events: Array.from({length:35}, (_, index) => ({
+        seq: 35 - index, elapsed_ms:index * 7, age_seconds:index * 5,
+        stage:index % 2 ? "request_accepted" : "request_completed", route:"alpha-healthy",
+        request_id:"triage-event-" + Math.floor(index / 2),
+      })),
+    },
     routing_policies: {
       "fixture-routing-alias": {
         projection: {
@@ -194,7 +229,7 @@ try {
             { id: "literal-class", target: "target-large", when: { credential_classes: ["__none__"], stream: true } },
           ],
           decision_model: "target-judge",
-          decision_targets: ["target-large", "target-small"],
+          decision_targets: ["target-large", "target-small", "target-openai", "target-mixed"],
           decision_timeout_seconds: 10,
           decision_prompt_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
           default_target: null,
@@ -204,6 +239,8 @@ try {
           "target-large": { kind: "local", endpoints: ["chat"], routes: ["alpha-healthy"] },
           "target-small": { kind: "local", endpoints: ["chat"], routes: ["beta-full"] },
           "target-judge": { kind: "local", endpoints: ["chat"], routes: ["gamma-degraded"] },
+          "target-openai": { kind: "cloud", endpoints: ["chat"], routes: ["beta-full"] },
+          "target-mixed": { kind: "mixed", endpoints: ["chat"], routes: ["alpha-healthy", "beta-full"] },
         },
         credential_grants: { "fixture-credential": ["fixture-routing-alias", "target-large"], "other-credential": [] },
         credential_classes: ["fixture-class", "__none__"],
@@ -239,11 +276,63 @@ try {
   await page.locator("#operator-key").fill(operatorKey);
   await page.locator("#connect-button").click();
   await assertStatus(page, "Connected");
+  await showAllPanels(page);
   assert.match(await page.locator("#route-result-count").innerText(), /7 routes/);
   assert.match(await page.locator("#summary").innerText(), /Eligible now/);
   assert.match(await page.locator("#alias-catalog").innerText(), /fixture-catalog-alias[\s\S]*Context limit[\s\S]*4,096[\s\S]*beta-full[\s\S]*Fallback only/);
   assert.doesNotMatch(await page.locator("#alias-catalog").innerText(), /private-alias|private-operator-name/);
+  // The bearer console may inspect a pool but must never offer setup writes.
+  assert.ok(await page.locator("#auto-readonly").isVisible());
+  assert.ok(await page.locator("#auto-configure").isHidden());
+  assert.match(await page.locator("#auto-result").innerText(), /1 of 2 pool routes available/);
+  assert.match(await page.locator("#auto-members").innerText(), /At capacity[\s\S]*Below the pool/);
+  await page.locator("#auto-client").selectOption("restricted");
+  assert.match(await page.locator("#auto-members").innerText(), /No matching client grant/);
+  assert.match(await page.locator("#auto-result").innerText(), /0 of 2/);
+  await page.locator("#auto-reset").click();
+  await page.locator("#auto-tools").check();
+  assert.match(await page.locator("#auto-members").innerText(), /No tool support/);
+  await page.locator("#auto-reset").click();
+  await page.locator("#auto-order summary").click();
+  assert.match(await page.locator("#auto-preferences").innerText(), /Programming → coding/);
+
+  // Sorting and filtering only change this local snapshot.
+  await page.locator("#route-order").selectOption("attention");
+  assert.match(await page.locator("#routes h3").first().innerText(), /gamma-degraded/);
+  await page.locator("#route-order").selectOption("capacity");
+  assert.match(await page.locator("#routes h3").first().innerText(), /alpha-healthy/);
+  await page.locator("#route-order").selectOption("name");
+  await page.locator("#probe-kind").selectOption("failed");
+  assert.equal(await page.locator("#probes [data-kind]").count(), 1);
+  await page.locator("#probe-filter").fill("gamma");
+  assert.match(await page.locator("#probes").innerText(), /No probes match/);
+  await page.locator("#probe-filter").clear();
+  await page.locator("#probe-kind").selectOption("");
+  await page.locator("#probe-order").selectOption("latency");
+  assert.equal(await page.locator("#probes [data-kind]").first().getAttribute("data-kind"), "failed");
+  const events = page.locator("#realtime-telemetry");
+  await events.getByText("Next events").click();
+  assert.match(await events.innerText(), /Showing 31–35 of 35/);
+  await events.getByText("Previous events").click();
+  await page.locator("#telemetry-stage").selectOption("request_completed");
+  await page.locator("#telemetry-window").selectOption("60");
+  await page.locator("#telemetry-order").selectOption("elapsed");
+  assert.equal(await events.locator("li").count(), 7);
+  assert.match(await events.locator("li").first().innerText(), /triage-event-6/);
+  await events.getByRole("button", {name:"Trace request"}).first().click();
+  assert.equal(await page.locator("#request-trace li").count(), 2, "a trace includes other stages");
+  await page.locator("#reset-telemetry").click();
+  assert.ok(await page.locator("#request-trace").isHidden());
+  await showAllPanels(page);
   const aliasCatalog = page.locator("#alias-catalog");
+  await page.locator("#alias-state").selectOption("blocked");
+  assert.match(await aliasCatalog.innerText(), /unresolved-alias/);
+  assert.doesNotMatch(await aliasCatalog.innerText(), /fixture-catalog-alias/);
+  await page.locator("#alias-context").fill("2048");
+  assert.match(await aliasCatalog.innerText(), /No aliases match/);
+  await page.locator("#alias-state").selectOption("ready");
+  assert.match(await page.locator("#alias-count").innerText(), /Showing 1 of 2/);
+  await page.locator("#reset-aliases").click();
   const mapSearch = page.getByRole("searchbox", { name: "Search aliases" });
   await mapSearch.fill("43902");
   assert.deepEqual(await aliasCatalog.getByRole("heading", { level: 3 }).allTextContents(), ["fixture-catalog-alias"]);
@@ -256,6 +345,15 @@ try {
   assert.match(await aliasCatalog.innerText(), /Proxy endpoint\s+Unavailable[\s\S]*Physical route\s+missing-physical[\s\S]*Physical endpoint\s+Unavailable/);
   assert.doesNotMatch(await aliasCatalog.innerText(), /fixture-hidden-value/);
   await mapSearch.clear();
+  // Redraw immediately after the native click, before its queued toggle event.
+  const selectionOpenAfterFilter = () => page.evaluate(() => {
+    const panel = () => document.querySelector('[aria-label="Selection order for fixture-shadow"]').closest("details");
+    panel().querySelector("summary").click();
+    document.getElementById("routing-policy-filter").dispatchEvent(new Event("input", { bubbles: true }));
+    return panel().open;
+  });
+  assert.equal(await selectionOpenAfterFilter(), true, "filtering must keep a just-opened selection panel open");
+  assert.equal(await selectionOpenAfterFilter(), false, "filtering must keep a just-closed selection panel closed");
   for (const disclosure of await page.getByText("Detailed selection order", {exact: true}).all()) await disclosure.click();
   const routingText = await page.locator("#routing-policies").innerText();
   assert.match(routingText, /fixture-routing-alias[\s\S]*active mode[\s\S]*version fixture-1/i);
@@ -263,6 +361,9 @@ try {
   assert.match(routingText, /#3\s+route-small[\s\S]*no streaming[\s\S]*no tools[\s\S]*target-small/);
   assert.match(routingText, /decision model[\s\S]*target-judge[\s\S]*gamma-degraded \(unreachable\)/i);
   assert.match(routingText, /alpha-healthy \(serving\) · healthy-model/);
+  const managedLanes = page.getByRole("list", { name: "Selection order for fixture-routing-alias" });
+  assert.match(await managedLanes.innerText(), /Cloud candidates\s+target-openai\s+Cloud · OpenAI/);
+  assert.match(await managedLanes.innerText(), /Mixed candidates\s+target-mixed\s+Mixed · local and cloud/);
   assert.doesNotMatch(routingText, /Reachable endpoints|no reachable enabled endpoints/i);
   assert.doesNotMatch(routingText, /fixture-credential|other-credential|fixture-policy-sha/);
   assert.doesNotMatch(routingText, /0123456789abcdef0123456789abcdef/);
@@ -465,6 +566,12 @@ try {
   assert.match(await page.locator("#notice").innerText(), /Signed out/);
   assert.match(await page.locator("#routes").innerText(), /No route data loaded/);
   assert.match(await page.locator("#alias-catalog").innerText(), /No alias data loaded/);
+  assert.ok(await page.locator("#auto-panel").isHidden());
+  assert.equal(await page.locator("#auto-client option").count(), 1);
+  assert.equal(await page.locator("#auto-members").textContent(), "");
+  assert.equal(await page.locator("#auto-observations").textContent(), "");
+  assert.equal(await page.locator("#auto-preferences").textContent(), "");
+  assert.doesNotMatch(await page.locator("body").textContent(), /triage-event-|private-operator-name|alpha-healthy/);
   assert.equal(await page.locator("#refresh-button").isDisabled(), true);
   assert.equal(await page.evaluate((key) => document.documentElement.textContent.includes(key), operatorKey), false);
   assert(seen.every(({ url, method }) => url.origin === base && !url.search && method === "GET"));

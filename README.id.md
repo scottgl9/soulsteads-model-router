@@ -4,7 +4,7 @@
 
 README berbahasa Inggris adalah acuan kanonis; jika ada perbedaan, lihat versi aslinya. Terjemahan ini tidak berarti antarmuka produk telah dilokalkan.
 
-<!-- English source: README.md at cacafd2832f7e3f8dcfc28d0d3183d1b639a7b41 (blob 293742802eb097ae91df6a2386b7aedc69194aa7). -->
+<!-- English source: README.md at cacafd2832f7 (blob 293742802eb0). -->
 
 ![Model Router — Satu endpoint untuk model-model Anda.](assets/masthead.svg)
 
@@ -87,10 +87,12 @@ Paket yang telah dipublikasikan membutuhkan server model yang sudah ada untuk me
 ## Instal Model Router
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-Ini menginstal **CLI v0.4.0** yang telah dipublikasikan, tanpa checkout repositori atau Rust; tidak memulai layanan. Jika sudah mempunyai server model, ikuti [panduan mulai cepat versi rilis](docs/SETUP.md#quickstart-with-a-release-binary) untuk mengonfigurasi rute nyata pertama. [Homebrew dan paket lain](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) juga tersedia.
+Ini menginstal **CLI stabil terbaru yang telah dipublikasikan** (saat ini v0.4.0), tanpa checkout repositori atau Rust; tidak memulai layanan. Jika sudah mempunyai server model, ikuti [panduan mulai cepat versi rilis](docs/SETUP.md#quickstart-with-a-release-binary) untuk mengonfigurasi rute nyata pertama. [Homebrew dan paket lain](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) juga tersedia.
+
+[Pilih versi atau bangun dari kode sumber](docs/SETUP.md#choose-an-installation-version).
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 

@@ -30,7 +30,8 @@ MODEL = "qwen-fixture"
 
 
 @contextmanager
-def fixture_backend(*, complete_chat=False, on_chat=None):
+def fixture_backend(*, complete_chat=False, on_chat=None, health_status=200,
+                    advertise=True, on_post=None, client_tokens=1):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
@@ -45,9 +46,9 @@ def fixture_backend(*, complete_chat=False, on_chat=None):
 
         def do_GET(self):
             if self.path == "/v1/models":
-                self.reply({"data": [{"id": MODEL}]})
+                self.reply({"data": [{"id": MODEL}] if advertise else []})
             elif self.path == "/health":
-                self.reply({"status": "ok"})
+                self.reply({}, health_status)
             elif self.path == "/metrics":
                 self.reply({}, 501)
             elif self.path == "/slots":
@@ -56,12 +57,20 @@ def fixture_backend(*, complete_chat=False, on_chat=None):
                 self.reply({}, 404)
 
         def do_POST(self):
+            if on_post is not None:
+                on_post(self.path)
             length = int(self.headers.get("Content-Length", 0))
             if self.path != "/v1/chat/completions" or not 0 < length < 4096:
                 self.reply({}, 400)
                 return
             data = json.loads(self.rfile.read(length))
-            if data.get("model") != MODEL or data.get("max_tokens") != 1:
+            setup_check = complete_chat and data == {"model": MODEL, "stream": False, "max_tokens": 256,
+                                                      "messages": [{"role": "user", "content": "Reply with OK"}]}
+            # Route readiness still sends its own one-token probe.
+            quickstart_check = complete_chat and data.get("max_tokens") == 128 and data.get("messages") == [
+                {"role": "user", "content": "Say hello."}]
+            if data.get("model") != MODEL or (data.get("max_tokens") != client_tokens
+                                               and not setup_check and not quickstart_check):
                 self.reply({}, 400)
                 return
             if on_chat is not None:
@@ -179,6 +188,7 @@ def main(browser: bool) -> None:
                 ]
             )
         )
+        policy.chmod(0o600)
         process = subprocess.Popen(
             [str(BINARY), "./policy.yaml"],
             cwd=directory,

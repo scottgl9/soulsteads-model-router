@@ -4,7 +4,7 @@
 
 英語版 README が正本です。相違がある場合は英語版を確認してください。この翻訳は製品 UI の多言語対応を意味するものではありません。
 
-<!-- English source: README.md at cacafd2832f7e3f8dcfc28d0d3183d1b639a7b41 (blob 293742802eb097ae91df6a2386b7aedc69194aa7). -->
+<!-- English source: README.md at cacafd2832f7 (blob 293742802eb0). -->
 
 ![Model Router — 複数のモデルに一つのエンドポイント。](assets/masthead.svg)
 
@@ -87,10 +87,12 @@ Router は既に稼働しているモデルサーバーにリクエストを転�
 ## Model Router をインストール
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-公開済みの **v0.4.0 CLI** をインストールします。チェックアウトや Rust は不要で、サービスは起動しません。既にモデルサーバーがある場合は、[リリース版クイックスタート](docs/SETUP.md#quickstart-with-a-release-binary)に従って最初の実際のルートを設定してください。[Homebrew とその他のパッケージ](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md)も利用できます。
+公開済みの **最新安定版 CLI**（現在は v0.4.0） をインストールします。チェックアウトや Rust は不要で、サービスは起動しません。既にモデルサーバーがある場合は、[リリース版クイックスタート](docs/SETUP.md#quickstart-with-a-release-binary)に従って最初の実際のルートを設定してください。[Homebrew とその他のパッケージ](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md)も利用できます。
+
+[バージョンを指定する、またはソースからビルドする](docs/SETUP.md#choose-an-installation-version).
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 

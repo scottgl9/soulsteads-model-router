@@ -8,6 +8,8 @@ const DASHBOARD_CSS: &str = include_str!("../assets/dashboard.css");
 const DASHBOARD_JS: &str = include_str!("../assets/dashboard.js");
 const DASHBOARD_LOGIN_HTML: &str = include_str!("../assets/dashboard-login.html");
 const DASHBOARD_LOGIN_JS: &str = include_str!("../assets/dashboard-login.js");
+const STORAGE_JS: &str = include_str!("../vendor/soulsteads-platform/config-storage.js");
+const STORAGE_CSS: &str = include_str!("../vendor/soulsteads-platform/config-storage.css");
 // Uses the exact transparent glyph docs/assets/product-marks/model-router.png
 // from soulsteads/soulsteads (glyph blob f5fa80ecd5da1717d31ed1ab3fdf3199b54921dc).
 const PRODUCT_TILE: &[u8] = include_bytes!("../assets/favicon.png");
@@ -15,6 +17,14 @@ const FAVICON: &str = include_str!("../assets/favicon.svg");
 
 fn asset(body: impl Into<Body>, content_type: &'static str) -> Response {
     let mut response = Response::new(body.into());
+    // Distinguish this UI from another local service using the same port.
+    // The normal dashboard sign-in and session checks remain authoritative.
+    if content_type.starts_with("text/html") {
+        response.headers_mut().insert(
+            HeaderName::from_static("x-soulsteads-product"),
+            HeaderValue::from_static("router"),
+        );
+    }
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -53,6 +63,8 @@ pub(super) fn legacy_routes<S: Clone + Send + Sync + 'static>(
         .route("/favicon.png", get(product_tile))
         .route("/assets/dashboard.css", get(css))
         .route("/assets/dashboard.js", get(javascript))
+        .route("/assets/config-storage.js", get(storage_script))
+        .route("/assets/config-storage.css", get(storage_css))
 }
 
 pub(super) fn account_page(first_endpoint: bool) -> Response {
@@ -76,6 +88,25 @@ pub(super) fn login_page(needs_setup: bool) -> Response {
     asset(content, "text/html; charset=utf-8")
 }
 
+pub(super) fn login_page_pending(needs_setup: bool, local_pending: bool) -> Response {
+    if !local_pending {
+        return login_page(needs_setup);
+    }
+    asset(
+        DASHBOARD_LOGIN_HTML.replacen("<body", "<body data-first-run data-local-pending", 1),
+        "text/html; charset=utf-8",
+    )
+}
+
+pub(super) fn local_setup_page(grant: &str) -> Response {
+    let content = DASHBOARD_LOGIN_HTML.replacen(
+        "<body",
+        &format!("<body data-first-run data-local-grant=\"{grant}\""),
+        1,
+    );
+    asset(content, "text/html; charset=utf-8")
+}
+
 pub(super) async fn login_script() -> Response {
     asset(DASHBOARD_LOGIN_JS, "application/javascript; charset=utf-8")
 }
@@ -86,6 +117,14 @@ pub(super) async fn css() -> Response {
 
 pub(super) async fn javascript() -> Response {
     asset(DASHBOARD_JS, "application/javascript; charset=utf-8")
+}
+
+pub(super) async fn storage_script() -> Response {
+    asset(STORAGE_JS, "application/javascript; charset=utf-8")
+}
+
+pub(super) async fn storage_css() -> Response {
+    asset(STORAGE_CSS, "text/css; charset=utf-8")
 }
 
 pub(super) async fn product_tile() -> Response {
@@ -103,7 +142,12 @@ mod tests {
 
     #[tokio::test]
     async fn product_tile_serves_the_same_local_image_used_by_both_views() {
-        for response in [account_page(false), account_page(true), login_page(true), login_page(false)] {
+        for response in [
+            account_page(false),
+            account_page(true),
+            login_page(true),
+            login_page(false),
+        ] {
             let html = axum::body::to_bytes(response.into_body(), 128 * 1024)
                 .await
                 .unwrap();

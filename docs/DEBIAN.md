@@ -13,6 +13,11 @@ Router packaging also needs `jq`, `openssl`, and `systemd-analyze` for offline c
 scripts/build-deb.sh dist/debian
 ```
 
+By default, the package's `Maintainer` field uses the public Soulsteads project
+contact, as do official releases. For a custom local build, set
+`SOULSTEADS_DEB_MAINTAINER_EMAIL` to a public plain ASCII mailbox without a display
+name or angle brackets. Do not use a private address.
+
 The package installs `soulsteads-router` under `/usr/bin` and preserves the release
 license and dependency notices. Install it with `sudo apt install ./dist/debian/*.deb`
 from the checkout. Installation does not create or start a service. A build

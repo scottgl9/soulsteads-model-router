@@ -4,7 +4,7 @@
 
 Английский README является каноническим источником; при расхождениях обращайтесь к оригиналу. Этот перевод не подразумевает локализацию интерфейса продукта.
 
-<!-- English source: README.md at cacafd2832f7e3f8dcfc28d0d3183d1b639a7b41 (blob 293742802eb097ae91df6a2386b7aedc69194aa7). -->
+<!-- English source: README.md at cacafd2832f7 (blob 293742802eb0). -->
 
 ![Model Router — Одна конечная точка для ваших моделей.](assets/masthead.svg)
 
@@ -87,10 +87,12 @@ Router пересылает запросы на серверы моделей, �
 ## Установить Model Router
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/main/install.sh | bash
 ```
 
-Команда устанавливает опубликованный **CLI v0.4.0** без получения копии репозитория и без Rust; она не запускает службу. Если сервер моделей уже есть, следуйте [быстрому старту опубликованной версии](docs/SETUP.md#quickstart-with-a-release-binary), чтобы настроить первый реальный маршрут. Также доступны [Homebrew и другие пакеты](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md).
+Команда устанавливает **последнюю опубликованную стабильную версию CLI** (сейчас v0.4.0) без получения копии репозитория и без Rust; она не запускает службу. Если сервер моделей уже есть, следуйте [быстрому старту опубликованной версии](docs/SETUP.md#quickstart-with-a-release-binary), чтобы настроить первый реальный маршрут. Также доступны [Homebrew и другие пакеты](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md).
+
+[Выбрать версию или собрать из исходного кода](docs/SETUP.md#choose-an-installation-version).
 
 <a name="ask-your-agent"></a><a name="set-it-up-yourself"></a>
 

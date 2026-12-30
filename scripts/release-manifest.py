@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
 """Create native release artifacts and validate a prepopulated GitHub Release."""
 import argparse
-import gzip
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import runpy
 import subprocess
-import tarfile
+import tomllib
+
+# Verify the reviewed vendored component before use; no Platform checkout needed.
+_PLATFORM = runpy.run_path(str(Path(__file__).resolve().with_name("platform_components.py")))["load_component"]("python-release")
 
 PRODUCT = "soulsteads-model-router"
 PLATFORMS = {"linux-x86_64": "amd64", "linux-aarch64": "arm64", "macos-arm64": None, "macos-x86_64": None}
 SEMVER = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 CHECKSUM = re.compile(r"([0-9a-f]{64})  ([a-zA-Z0-9_+.-]+)")
+
+
+def require_package_tag(tag):
+    with (Path(__file__).resolve().parents[1] / "Cargo.toml").open("rb") as manifest:
+        expected = "v" + tomllib.load(manifest)["package"]["version"]
+    if tag != expected or not SEMVER.fullmatch(tag):
+        raise ValueError(f"Release tag must match the numeric package version in Cargo.toml ({expected}).")
 
 
 def payloads(tag, platform):
@@ -24,67 +34,36 @@ def payloads(tag, platform):
 
 
 def expected_names(tag, platform=None):
-    return sorted(payloads(tag, platform) if platform else
-                  [name for item in PLATFORMS for name in payloads(tag, item)])
+    return _PLATFORM["expected_names"](tag, PLATFORMS, payloads, platform,
+                                       allow_debian_tilde=False)
 
 
-def pack(bundle, output, epoch):
-    if not bundle.is_dir() or bundle.is_symlink():
-        raise ValueError("Expected a real release bundle directory.")
-    created = False
-    try:
-        with output.open("xb") as raw:
-            created = True
-            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=epoch) as compressed:
-                with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar:
-                    for entry in [bundle, *sorted(bundle.rglob("*"))]:
-                        if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
-                            raise ValueError(f"Unexpected bundle entry: {entry.name}")
-                        info = tar.gettarinfo(str(entry), arcname=entry.relative_to(bundle.parent).as_posix())
-                        info.uid = info.gid = 0
-                        info.uname = info.gname = "root"
-                        info.mode = 0o755 if entry.is_dir() or info.mode & 0o111 else 0o644
-                        info.mtime = epoch
-                        info.pax_headers = {}
-                        if entry.is_file():
-                            with entry.open("rb") as content:
-                                tar.addfile(info, content)
-                        else:
-                            tar.addfile(info)
-    except Exception:
-        if created:
-            output.unlink()
-        raise
+pack = _PLATFORM["pack"]
 
 
 def generate_checksums(tag, directory, platform=None):
-    names = expected_names(tag, platform)
-    if {path.name for path in directory.iterdir()} != set(names):
-        raise ValueError("Unexpected or missing staged release asset.")
-    lines = []
-    for name in names:
-        path = directory / name
-        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
-            raise ValueError(f"Expected a nonempty regular file: {name}")
-        with path.open("rb") as stream:
-            lines.append(f"{file_digest(stream, 'sha256').hexdigest()}  {name}\n")
-    with (directory / "SHA256SUMS").open("x", encoding="ascii", newline="\n") as manifest:
-        manifest.writelines(lines)
+    require_package_tag(tag)
+    _PLATFORM["generate_checksums"](directory, expected_names(tag, platform),
+                                     allow_debian_tilde=False)
 
 
 def get_json(path):
     return json.loads(subprocess.check_output(["gh", "api", path], timeout=30))
 
 
-def verify_published(tag, repo, release_id, commit):
+def verify_published(tag, repo, release_id, commit, *, expected_prerelease=False):
+    require_package_tag(tag)
+    if type(expected_prerelease) is not bool:
+        raise ValueError("Expected release channel must be a boolean.")
     if (not re.fullmatch(r"[0-9]+", release_id)
             or not re.fullmatch(r"[a-f0-9]{40}", commit)
             or not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repo)):
         raise ValueError("Invalid release identity.")
     release = get_json(f"repos/{repo}/releases/{release_id}")
     if (str(release["id"]) != release_id or release["tag_name"] != tag
-            or release["draft"] or release["prerelease"]):
-        raise ValueError("The event does not identify the exact stable release.")
+            or release["draft"] is not False
+            or release["prerelease"] is not expected_prerelease):
+        raise ValueError("The event does not identify the exact published release/channel.")
     ref = f"refs/tags/{tag}"
     published = subprocess.check_output(
         ["git", "ls-remote", f"https://github.com/{repo}.git", ref, ref+"^{}"],
@@ -135,16 +114,20 @@ def main():
     verify.add_argument("repo")
     verify.add_argument("release_id")
     verify.add_argument("commit")
+    verify.add_argument("--expected-prerelease", choices=("true", "false"), default="false",
+                        help="Match the GitHub publication event channel (default: stable).")
     args = parser.parse_args()
     if args.command == "archive":
         pack(args.bundle, args.output, args.epoch)
         return
-    if not SEMVER.fullmatch(args.tag):
-        parser.error("a stable version tag is required")
-    if args.command == "checksums":
-        generate_checksums(args.tag, args.directory, args.platform)
-    else:
-        verify_published(args.tag, args.repo, args.release_id, args.commit)
+    try:
+        if args.command == "checksums":
+            generate_checksums(args.tag, args.directory, args.platform)
+        else:
+            verify_published(args.tag, args.repo, args.release_id, args.commit,
+                             expected_prerelease=args.expected_prerelease == "true")
+    except ValueError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

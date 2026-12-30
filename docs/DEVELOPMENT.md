@@ -170,23 +170,31 @@ to make a walkthrough appear easier.
 
 ## GitHub release builds
 
-The release-preparation pull request and the matching main push build native
-archives on Intel and ARM Linux and macOS. The two Linux jobs also build Debian
-packages. An explicit manual run on main requires the exact main commit SHA.
-Each build tests the extracted tarball and the packaged CLI version and
-retains its payload with a platform checksum.
+Automatic release-preparation pull requests and matching main pushes build
+Intel and ARM Linux archives and Debian packages for review. macOS builds run
+only on explicit manual dispatch. For release staging, dispatch the release
+workflow on main with the exact commit SHA; this builds all four platforms.
+Each build tests the extracted tarball and packaged CLI version and retains
+its payload with a platform checksum.
 
-After the exact main build, collect the four platform artifacts from that
-single first-attempt run. Verify each platform checksum before staging the
-six payloads in one clean directory, then run:
+After the exact manual main build, collect the four platform artifacts from
+that single first-attempt run. Verify each platform checksum before staging the
+six payloads in one clean directory. From the repository root at that exact
+commit, use Python 3.11 or newer to derive the tag from the package version
+and create the manifest.
 
 ```sh
-python3 scripts/release-manifest.py checksums v0.4.0 /absolute/staged-release
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+python3 -B scripts/release-manifest.py checksums "v$version" /absolute/staged-release
 ```
 
-Use an exact tag on the reviewed main commit. Attach those six files and
-`SHA256SUMS` to a draft and verify the uploaded digests before publication.
-The published-event workflow checks the existing assets and the tag target.
+Use that exact numeric tag on the reviewed main commit. If the tag already
+exists for a different commit, prepare a new version and qualify it first.
+For a prerelease, select the GitHub prerelease option and keep the numeric
+tag. Attach those six files and `SHA256SUMS` to a draft and compare all
+uploaded digests with the qualified files before publication.
+The published-event workflow checks the tag against `Cargo.toml`, its target
+commit, the release channel and the existing asset manifest.
 It never adds or replaces release files. macOS archives exercise native
 binaries and do not include Developer ID signatures or notarization.
 

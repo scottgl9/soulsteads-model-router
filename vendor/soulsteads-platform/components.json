@@ -1,0 +1,151 @@
+{
+  "components": {
+    "python-elf-projection": {
+      "bytes": 2180,
+      "file": "platform_elf_projection.py",
+      "sha256": "9a08e9813bcd0694e4fc21bb6aff1b25c890b7adaf9e7e5f3775da9312b56b22",
+      "source": "tooling/platform_elf_projection.py"
+    },
+    "python-release": {
+      "bytes": 9941,
+      "file": "platform_release.py",
+      "sha256": "94167973b49de7e6d383ad2b15b32dca9109d2d417ea67bbbec956c2e2a4f0f1",
+      "source": "tooling/platform_release.py"
+    },
+    "rust-config-cli": {
+      "bytes": 16377,
+      "file": "config_cli.rs",
+      "sha256": "159406ecaf5aff6f2d01b70e24bdf871ace9e42b2dcefb6ec8d2284103599a05",
+      "source": "crates/platform-config-store/src/config_cli.rs"
+    },
+    "rust-config-postgres": {
+      "bytes": 21615,
+      "file": "config_postgres.rs",
+      "sha256": "8808dc376a65f37736f1a84f3df84e633f3f14dfa5ec2538f797c6215574182c",
+      "source": "crates/platform-config-store/src/config_postgres.rs"
+    },
+    "rust-config-reviews": {
+      "bytes": 7178,
+      "file": "config_reviews.rs",
+      "sha256": "02c332525608a0c1fda3119a7ee7c8d7a13114e6232882e5b0a25be8b6f3af28",
+      "source": "crates/platform-config-store/src/config_reviews.rs"
+    },
+    "rust-config-sqlite": {
+      "bytes": 15328,
+      "file": "config_sqlite.rs",
+      "sha256": "a8036b6806ecca6c3a2fb3a1875dac5351a60d4ffdc8d8535ddab8fad68aa911",
+      "source": "crates/platform-config-store/src/config_sqlite.rs"
+    },
+    "rust-config-store": {
+      "bytes": 21690,
+      "file": "config_store.rs",
+      "sha256": "31a1960a0a50d378c05d577ab462056663d03a23e15240c825039b123a946c72",
+      "source": "crates/platform-config-store/src/config_store.rs"
+    },
+    "rust-database": {
+      "bytes": 4553,
+      "file": "database.rs",
+      "sha256": "d56bee0dcdafda7488ba37aa8b12ce47ea02ed6f7fb48053da261fcde896f492",
+      "source": "crates/platform-config-store/src/database.rs"
+    },
+    "rust-local-decision": {
+      "bytes": 7603,
+      "file": "local_decision.rs",
+      "sha256": "b28a2d8fe3ec1100acd5f133bf610a54d2708b40793ca284a9acce7d13f1ddf8",
+      "source": "crates/platform-local-decision/src/local_decision.rs"
+    },
+    "rust-local-registration": {
+      "bytes": 13272,
+      "file": "local_registration.rs",
+      "sha256": "c4dee1cef11defee03aae204cddd3bac6e84e8a7d79636d7befefd1645d3bd6a",
+      "source": "crates/platform-auth/src/local_registration.rs"
+    },
+    "rust-loopback-cookie": {
+      "bytes": 4851,
+      "file": "loopback_cookie.rs",
+      "sha256": "a7c49fe3392dd06157b2664f1367af764b526afb9d494a5905d7ddc317aa99b6",
+      "source": "crates/platform-web-security/src/loopback_cookie.rs"
+    },
+    "rust-private-service": {
+      "bytes": 11112,
+      "file": "private_service.rs",
+      "sha256": "48b501a5b9c2aec045657da17f421232937eef1fad90ed2ef6668e7bf3219f9a",
+      "source": "crates/platform-service/src/private_service.rs"
+    },
+    "rust-product-app": {
+      "bytes": 24759,
+      "file": "product_app.rs",
+      "sha256": "9e21dae16a18f76cfe666e2b9e09db257f9b59f4c9bd5b5105e55bc7aac36202",
+      "source": "crates/platform-core/src/product_app.rs"
+    },
+    "rust-product-json-fields": {
+      "bytes": 6654,
+      "file": "product_json_fields.rs",
+      "sha256": "dfc83fe4a450087a46b1311305e6dfba2d1c75392110dc2dc6d11d0f2ed52593",
+      "source": "crates/platform-product-adapters/src/product_json_fields.rs"
+    },
+    "rust-product-settings": {
+      "bytes": 8707,
+      "file": "product_settings.rs",
+      "sha256": "450a0c3a62ed2beddbb88571b5da87aba621e0c30d537dfd27979ad604b7e1a7",
+      "source": "crates/platform-config/src/product_settings.rs"
+    },
+    "rust-service-control": {
+      "bytes": 18835,
+      "file": "control.rs",
+      "sha256": "87ae6034ca8f9ce992cd1f5065073e166ce63df6de8aa1f456fd1f368be3f2e4",
+      "source": "crates/platform-service/src/control.rs"
+    },
+    "rust-service-launchd": {
+      "bytes": 12562,
+      "file": "service_launchd.rs",
+      "sha256": "d86a6e9e7e9d5d59bc438ed6b00d8b40b371f3901a19fcc0deefba153ddb6ec8",
+      "source": "crates/platform-service/src/service_launchd.rs"
+    },
+    "rust-service-systemd": {
+      "bytes": 21353,
+      "file": "service_systemd.rs",
+      "sha256": "0fe02320708ed866d44cfdda031cbfbec16cd9bde1625719c8257e45983a77c8",
+      "source": "crates/platform-service/src/service_systemd.rs"
+    },
+    "rust-strict-json": {
+      "bytes": 6977,
+      "file": "strict_json.rs",
+      "sha256": "527360dc4f5ec44948994e68b9c6dce62066c716cd9a0c67f186316f0a1acd5a",
+      "source": "crates/platform-config/src/strict_json.rs"
+    },
+    "rust-systemd-literal": {
+      "bytes": 2483,
+      "file": "systemd_literal.rs",
+      "sha256": "0a48b3e603a95dbede28a69fdf03669d578b1e1d3d8e3c066b8947370c554fee",
+      "source": "crates/platform-service/src/systemd_literal.rs"
+    },
+    "rust-user-layout": {
+      "bytes": 1006,
+      "file": "user_layout.rs",
+      "sha256": "d2bd807f8ee364790b1bcd519d4324dbaa2e572cee71906c904a7d8562627f80",
+      "source": "crates/platform-core/src/user_layout.rs"
+    },
+    "rust-user-service": {
+      "bytes": 17030,
+      "file": "user_service.rs",
+      "sha256": "35db088f2e9a943b21a28275ea33674f3bee3f557f4f4e8505c376095fd60609",
+      "source": "crates/platform-service/src/user_service.rs"
+    },
+    "ui-config-storage": {
+      "bytes": 16032,
+      "file": "config-storage.js",
+      "sha256": "bd3f6e105701c7eac556d0c04b5ac16dfd675450e2b47117810ac921fc1b8fcf",
+      "source": "ui/config-storage.js"
+    },
+    "ui-config-storage-css": {
+      "bytes": 5131,
+      "file": "config-storage.css",
+      "sha256": "4c999112b0d6c384df1d633283243b1a686556908a7be79a741dfa9b5bf1ee10",
+      "source": "ui/config-storage.css"
+    }
+  },
+  "repository": "https://github.com/soulsteads/soulsteads-platform",
+  "schema_version": 1,
+  "source_commit": "cf856c40882b6c1ef34a207733b09c1fd5e8143b"
+}

@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 import fcntl
 import json
 import os
+import socket as socket_api
 import subprocess
 import time
 
@@ -223,11 +224,18 @@ routing_policies:
                 process.terminate()
                 process.wait(timeout=5)
 
+            assert process.returncode == 0
+            assert not socket.exists() and not policy_socket.exists()
+            # Preserve the crash-recovery case separately from clean shutdown:
+            # a closed fixture socket leaves an inactive pathname for startup.
+            with socket_api.socket(socket_api.AF_UNIX, socket_api.SOCK_STREAM) as stale:
+                stale.bind(str(socket))
+            assert socket.exists()
             process = start(config)
             try:
                 wait_status("/v1/models", second, 200)
-                # SIGTERM leaves a stale socket; the next startup must safely
-                # reclaim it before accepting administrator notifications.
+                # A graceful SIGTERM cleans up the prior control socket.
+                # The restarted service must bind a new one.
                 assert socket.exists()
                 socket.unlink()
                 unavailable_policy = root / "unavailable-policy.json"

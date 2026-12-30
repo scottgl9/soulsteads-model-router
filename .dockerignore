@@ -7,6 +7,13 @@
 !NOTICE
 !third_party/LiteLLM-LICENSE.txt
 !src/**
+!vendor/
+!vendor/soulsteads-platform/
+# Keep the Rust modules and their companion sources together.
+vendor/soulsteads-platform/*
+!vendor/soulsteads-platform/*.rs
+!vendor/soulsteads-platform/config-storage.js
+!vendor/soulsteads-platform/config-storage.css
 !assets/dashboard.html
 !assets/dashboard.css
 !assets/dashboard.js
