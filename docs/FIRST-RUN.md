@@ -75,9 +75,12 @@ local routes based on current health and available capacity. Streaming is
 available when every participating route supports it. Tool requests use
 only compatible tool-enabled routes. Cloud routes remain outside this pool.
 
-The generated setup credential has enough concurrent requests for the eligible
-local lanes, up to 1024. An older generated auto config is updated when you
-save auto settings or run `setup auto DIR` again, then restart Router.
+With Auto enabled, the generated setup credential shares a concurrency limit
+across all granted local lanes, up to 1,024. Each local endpoint counts once,
+whether it is included in Auto or reserved for direct requests. Cloud routes
+do not increase this limit. An older generated Auto config may count only
+pool lanes; save Auto settings or run `setup auto DIR` again, then restart
+Router to update it.
 
 For additional endpoints, or a server with several models, connect the
 first endpoint and append each explicit selection. The default config is

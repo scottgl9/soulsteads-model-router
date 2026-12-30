@@ -225,7 +225,20 @@ impl ManagedSetup {
     }
 }
 
-fn policy(dir: &Path, managed: &ManagedSetup, include_pool_limit: bool) -> io::Result<Vec<u8>> {
+// Preserve the exact generated legacy shapes for inspection and upgrades.
+// The generated class limit applies to all aliases, not only Auto requests.
+#[derive(Clone, Copy)]
+enum SetupClientLimit {
+    LocalRoutes,
+    LegacyAutoPool,
+    LegacyDefault,
+}
+
+fn policy(
+    dir: &Path,
+    managed: &ManagedSetup,
+    client_limit: SetupClientLimit,
+) -> io::Result<Vec<u8>> {
     let key = dir.join("client.key");
     let key = key
         .to_str()
@@ -307,12 +320,24 @@ fn policy(dir: &Path, managed: &ManagedSetup, include_pool_limit: bool) -> io::R
         allowed_aliases.push(json!("auto"));
     }
     let mut credential = json!({"name":"setup-client", "key_file":key, "aliases":allowed_aliases, "allowed_routes":allowed_routes, "class":"interactive", "operator":false});
-    if include_pool_limit && let Some(context) = managed.auto_context {
-        let limit = managed
-            .auto_candidates(context)
-            .map(|endpoint| endpoint.lanes)
-            .sum::<usize>()
-            .min(MAX_SETUP_CLIENT_LANES);
+    if let Some(context) = managed.auto_context {
+        // Every saved local route is enabled and granted by its direct alias.
+        // Count it once even if it also participates in Auto. Do not add paid
+        // cloud capacity or change the default for configurations without Auto.
+        let lanes = match client_limit {
+            SetupClientLimit::LocalRoutes => managed
+                .endpoints
+                .iter()
+                .filter(|endpoint| endpoint.provider == "local")
+                .map(|endpoint| endpoint.lanes)
+                .sum::<usize>(),
+            SetupClientLimit::LegacyAutoPool => managed
+                .auto_candidates(context)
+                .map(|endpoint| endpoint.lanes)
+                .sum::<usize>(),
+            SetupClientLimit::LegacyDefault => 0,
+        };
+        let limit = lanes.min(MAX_SETUP_CLIENT_LANES);
         if limit > config::default_inflight() {
             credential["max_in_flight"] = json!(limit);
         }
@@ -479,8 +504,10 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
     };
     // Accept only configs this setup flow generated (including the legacy
     // single local-server route), never arbitrary operator config.
-    if bytes == policy(dir, &managed, true)?
-        || (auto_context.is_some() && bytes == policy(dir, &managed, false)?)
+    if bytes == policy(dir, &managed, SetupClientLimit::LocalRoutes)?
+        || (auto_context.is_some()
+            && (bytes == policy(dir, &managed, SetupClientLimit::LegacyAutoPool)?
+                || bytes == policy(dir, &managed, SetupClientLimit::LegacyDefault)?))
     {
         return Ok(managed);
     }
@@ -1286,7 +1313,7 @@ fn write_managed(
     let mut managed = parse_managed(&path, &before)?;
     let (_, key) = snapshot(&dir, KEY, 256)?;
     let delete_key_after_publish = change(&dir, &mut managed)?;
-    let bytes = policy(&path, &managed, true)?;
+    let bytes = policy(&path, &managed, SetupClientLimit::LocalRoutes)?;
     let parsed = serde_yaml::from_slice(&bytes).map_err(io::Error::other)?;
     config::load_parsed(parsed)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -1342,7 +1369,7 @@ fn initialize(path: &Path, managed: &ManagedSetup) -> io::Result<PathBuf> {
     let dir_path = root.join(name);
     // The documented startup/service command uses the absolute config path.
     crate::auth_control::validate_control_paths(&dir_path.join("config.yaml"), None)?;
-    let bytes = policy(&dir_path, managed, true)?;
+    let bytes = policy(&dir_path, managed, SetupClientLimit::LocalRoutes)?;
     let key = format!("{}\n", random_token()?);
     let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
     // Publish the private policy and credential together, after both are durable.
@@ -2122,6 +2149,210 @@ mod openai_endpoint_tests {
             allow_billed_chat_check: false,
             local_chat_verified: false,
         }
+    }
+
+    #[test]
+    fn managed_auto_client_limit_counts_only_distinct_local_routes_and_accepts_legacy() {
+        let (_root, state) = managed_state();
+        let path = state.join("config.yaml");
+        let mut pool = local("pool");
+        pool.lanes = 3;
+        let mut direct = local("direct");
+        direct.lanes = 4;
+        direct.base_url = "http://127.0.0.1:8001/v1".into();
+        let mut small = local("small");
+        small.lanes = 5;
+        small.base_url = "http://127.0.0.1:8002/v1".into();
+        small.context_limit = 4096;
+        for endpoint in [pool, direct, small, openai("cloud")] {
+            save(&path, &endpoint).unwrap();
+        }
+        let configured = || config::read(&path).unwrap();
+        assert_eq!(
+            configured().credentials[0].max_in_flight,
+            config::default_inflight()
+        );
+
+        set_auto(&path, true, Some(8192), Some(vec!["direct".into()]), None).unwrap();
+        let saved = fs::read(&path).unwrap();
+        let managed = parse_managed(&state, &saved).unwrap();
+        assert_eq!(configured().credentials[0].max_in_flight, 12);
+        assert_eq!(managed.auto_candidates(8192).count(), 1);
+        let active = config::load_parsed(configured()).unwrap();
+        assert_eq!(active.config.aliases["auto"].routes.len(), 1);
+        assert!(active.config.aliases.contains_key("direct"));
+        assert!(active.config.aliases.contains_key("small"));
+        assert!(active.config.aliases.contains_key("cloud"));
+
+        for previous in [
+            SetupClientLimit::LegacyAutoPool,
+            SetupClientLimit::LegacyDefault,
+        ] {
+            let legacy = policy(&state, &managed, previous).unwrap();
+            assert_ne!(legacy, saved);
+            fs::write(&path, &legacy).unwrap();
+            assert!(parse_managed(&state, &legacy).is_ok());
+            let before = config::load_parsed(configured()).unwrap();
+            assert!(!setup_status(&path, &before).unwrap().1);
+            set_auto(&path, true, None, None, None).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), saved);
+            assert!(setup_status(&path, &before).unwrap().1);
+        }
+
+        // An explicitly authored client quota is still authoritative. The
+        // managed writer must not claim or replace that separate policy.
+        let mut manual: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        manual["credentials"][0]["max_in_flight"] = json!(7);
+        let mut manual = serde_json::to_vec_pretty(&manual).unwrap();
+        manual.push(b'\n');
+        fs::write(&path, &manual).unwrap();
+        assert_eq!(
+            config::load_parsed(configured())
+                .unwrap()
+                .config
+                .credentials[0]
+                .max_in_flight,
+            7
+        );
+        assert!(set_auto(&path, true, None, None, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), manual);
+    }
+
+    #[tokio::test]
+    async fn reserved_direct_lanes_are_available_while_auto_is_full() {
+        use axum::{
+            Json,
+            body::Bytes,
+            extract::State,
+            http::{HeaderMap, StatusCode, header},
+        };
+        use std::sync::Arc;
+        use tokio::sync::Semaphore;
+
+        struct HeldBackend {
+            url: String,
+            arrived: Arc<Semaphore>,
+            finish: Arc<Semaphore>,
+            task: tokio::task::JoinHandle<()>,
+        }
+        impl Drop for HeldBackend {
+            fn drop(&mut self) {
+                self.task.abort();
+            }
+        }
+        async fn backend() -> HeldBackend {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let arrived = Arc::new(Semaphore::new(0));
+            let finish = Arc::new(Semaphore::new(0));
+            let (arrival, release) = (arrived.clone(), finish.clone());
+            let app = axum::Router::new().fallback(axum::routing::post(move || {
+                let (arrival, release) = (arrival.clone(), release.clone());
+                async move {
+                    arrival.add_permits(1);
+                    release.acquire().await.unwrap().forget();
+                    Json(
+                        json!({"model":"qwen","choices":[{"index":0,"finish_reason":"stop",
+                        "message":{"role":"assistant","content":"fixture reply"}}]}),
+                    )
+                }
+            }));
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            HeldBackend {
+                url,
+                arrived,
+                finish,
+                task,
+            }
+        }
+        async fn call(
+            runtime: Arc<crate::Runtime>,
+            headers: HeaderMap,
+            alias: &'static str,
+        ) -> axum::response::Response {
+            crate::handlers::chat(State(runtime), headers, Bytes::from(json!({
+                "model":alias,"messages":[{"role":"user","content":"fixture request"}],"max_tokens":16
+            }).to_string())).await
+        }
+        async fn wait_arrival(backend: &HeldBackend, count: u32) {
+            tokio::time::timeout(Duration::from_secs(3), backend.arrived.acquire_many(count))
+                .await
+                .expect("fixture requests reached their intended route")
+                .unwrap()
+                .forget();
+        }
+
+        let (pool, reserved) = (backend().await, backend().await);
+        let (_root, state) = managed_state();
+        let path = state.join("config.yaml");
+        let mut pool_endpoint = local("pool");
+        pool_endpoint.base_url = pool.url.clone();
+        pool_endpoint.lanes = 3;
+        let mut direct_endpoint = local("direct");
+        direct_endpoint.base_url = reserved.url.clone();
+        direct_endpoint.lanes = 3;
+        save(&path, &pool_endpoint).unwrap();
+        save(&path, &direct_endpoint).unwrap();
+        set_auto(&path, true, Some(8192), Some(vec!["direct".into()]), None).unwrap();
+        let key = fs::read_to_string(state.join("client.key")).unwrap();
+        let app = crate::AppState::new(path.clone(), config::load(&path).unwrap()).unwrap();
+        let runtime = app.current();
+        for observation in runtime.observations.lock().unwrap().iter_mut() {
+            observation.status = crate::RouteStatus::Serving;
+            observation.checked = Some(crate::Instant::now());
+            observation.qualified = Some(crate::Instant::now());
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", key.trim()).parse().unwrap(),
+        );
+        let first: Vec<_> = (0..3)
+            .map(|_| tokio::spawn(call(runtime.clone(), headers.clone(), "auto")))
+            .collect();
+        wait_arrival(&pool, 3).await;
+
+        // Give one direct call the opportunity to complete while all Auto
+        // slots remain held. If admission returns immediately with an error,
+        // the status assertion reports the precise regression, not a timeout.
+        reserved.finish.add_permits(1);
+        let direct = call(runtime.clone(), headers.clone(), "direct").await;
+        assert_eq!(direct.status(), StatusCode::OK);
+        wait_arrival(&reserved, 1).await;
+
+        let second: Vec<_> = (0..3)
+            .map(|_| tokio::spawn(call(runtime.clone(), headers.clone(), "direct")))
+            .collect();
+        wait_arrival(&reserved, 3).await;
+        for alias in ["auto", "direct"] {
+            let response = call(runtime.clone(), headers.clone(), alias).await;
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"],
+                "class_capacity"
+            );
+        }
+        pool.finish.add_permits(3);
+        reserved.finish.add_permits(3);
+        for task in first.into_iter().chain(second) {
+            let response = tokio::time::timeout(Duration::from_secs(3), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        assert_eq!(
+            runtime
+                .semaphores
+                .iter()
+                .map(|s| s.available_permits())
+                .collect::<Vec<_>>(),
+            [3, 3]
+        );
+        assert_eq!(config::read(&path).unwrap().credentials[0].max_in_flight, 6);
     }
 
     #[test]

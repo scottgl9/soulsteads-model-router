@@ -690,6 +690,10 @@ def auto_backend(model):
                 self.server.attempts.append(prompt)
             if prompt == "fixture-client-overlap" and self.server.overlap is not None:
                 self.server.overlap.wait(timeout=5)
+            if prompt.startswith("fixture-client-held-") and self.server.hold is not None:
+                reached, release = self.server.hold
+                reached.wait(timeout=3)
+                assert release.wait(timeout=4), "held fixture request was not released"
             if not self.server.ready:
                 return self.reply({}, 503)
             if data.get("stream"):
@@ -717,6 +721,7 @@ def auto_backend(model):
         server.ready = True
         server.attempts = []
         server.overlap = None
+        server.hold = None
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -845,7 +850,7 @@ def run_pool_choices(binary, parent, browser=False):
         auto("--exclude", "local-1")
         saved = inspect()
         assert saved["excluded"] == ["local-1"] and saved["candidates"] == ["local-2"]
-        assert json.loads(config.read_bytes())["credentials"][0]["max_in_flight"] == 3
+        assert json.loads(config.read_bytes())["credentials"][0]["max_in_flight"] == 6
 
         def chat(model, target):
             prompt = f"fixture-client-{model}-{target.server_port}"
@@ -890,6 +895,76 @@ def run_pool_choices(binary, parent, browser=False):
         auto("--include-all")
         assert inspect()["candidates"] == ["local-1", "local-2"]
     print("PASS: Auto pool choices survive CLI and dashboard edits, reject stale saves and retain direct aliases")
+
+
+def run_reserved_capacity(binary, parent):
+    """Auto and direct-only aliases share actual local lanes without double-counting."""
+    state = parent / "reserved-capacity"
+    with auto_backend("pool-model") as pool, auto_backend("reserved-model") as reserved:
+        port = unused_port()
+        urls = [f"http://127.0.0.1:{backend.server_port}" for backend in (pool, reserved)]
+        command = [binary, "setup", "auto"]
+        subprocess.run([*command, *urls, "--directory", state, "--port", str(port), "--lanes", "3"],
+                       check=True, capture_output=True, timeout=25)
+        config = state / "config.yaml"
+        key = (state / "client.key").read_text().strip()
+        subprocess.run([*command, state, "--exclude", "local-2"], check=True, capture_output=True, timeout=10)
+
+        # A previously generated policy used only the Auto pool's lanes for the
+        # shared credential. It remains inspectable and is upgraded on save.
+        previous = json.loads(config.read_bytes())
+        previous["credentials"][0]["max_in_flight"] = 3
+        config.write_text(json.dumps(previous, indent=2, ensure_ascii=False) + "\n")
+        before = config.read_bytes()
+        result = subprocess.run([*command, state, "--show"], check=True, capture_output=True, timeout=10)
+        assert config.read_bytes() == before
+        assert json.loads(result.stdout)["auto"]["excluded"] == ["local-2"]
+        subprocess.run([*command, state], check=True, capture_output=True, timeout=10)
+        assert (state / "client.key").read_text().strip() == key
+
+        def chat(alias, prompt):
+            return request(port, "/v1/chat/completions", "POST", {
+                "model": alias, "max_tokens": 16,
+                "messages": [{"role": "user", "content": prompt}],
+            }, {"Authorization": f"Bearer {key}"})
+
+        with start(binary, state):
+            for _ in range(50):
+                status = subprocess.run([binary, "status", config, "--json"],
+                                        capture_output=True, text=True, timeout=5)
+                if status.returncode == 0 and all(route["state"] == "serving"
+                        for route in json.loads(status.stdout)["routes"].values()):
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("Both fixture backends must qualify")
+            released = Event()
+            pool_reached, reserved_reached = Barrier(4), Barrier(4)
+            pool.hold = (pool_reached, released)
+            reserved.hold = (reserved_reached, released)
+            with ThreadPoolExecutor(6) as workers:
+                try:
+                    automatic = [workers.submit(chat, "auto", f"fixture-client-held-auto-{i}") for i in range(3)]
+                    pool_reached.wait(timeout=3)
+                    # First show a direct request can complete while all Auto
+                    # lanes are held. On the old policy this returns 429.
+                    status, _, body = chat("local-2", "fixture-client-direct-while-auto-full")
+                    assert status == 200, (status, body)
+                    # Now hold all reserved lanes too; no extra physical lane
+                    # or shared client capacity may be fabricated.
+                    direct = [workers.submit(chat, "local-2", f"fixture-client-held-direct-{i}") for i in range(3)]
+                    reserved_reached.wait(timeout=3)
+                    for alias in ("auto", "local-2"):
+                        status, _, body = chat(alias, "fixture-client-over-total-capacity")
+                        assert status == 429 and json.loads(body)["error"]["code"] == "class_capacity", (status, body)
+                finally:
+                    released.set()
+                assert [future.result(timeout=5)[0] for future in automatic + direct] == [200] * 6
+            assert sorted(pool.attempts) == [f"fixture-client-held-auto-{i}" for i in range(3)]
+            assert sorted(reserved.attempts) == ["fixture-client-direct-while-auto-full",
+                                                 *[f"fixture-client-held-direct-{i}" for i in range(3)]]
+        assert json.loads(config.read_bytes())["credentials"][0]["max_in_flight"] == 6
+    print("PASS: reserved direct lanes remain usable with a full Auto pool and total capacity is bounded")
 
 
 def run_auto_concurrency(binary, parent):
@@ -1130,6 +1205,7 @@ if __name__ == "__main__":
         run_auto_pool(binary, parent)
         run_pool_choices(binary, parent, browser=args.browser)
         run_auto_concurrency(binary, parent)
+        run_reserved_capacity(binary, parent)
         run_vela_routing(binary, parent)
         if args.browser:
             run_browser(binary, parent, first)

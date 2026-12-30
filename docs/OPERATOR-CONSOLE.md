@@ -133,7 +133,10 @@ tokens. The saved limit of 4,096 takes effect after a restart.
    context limits. **Use suggested** keeps all selected local models in
    range up to 32,768 tokens. **Largest context** can leave smaller models
    out. Clearing a checkbox reserves that endpoint for direct requests.
-   Compatible new local endpoints join by default.
+   Compatible new local endpoints join by default. The setup client's
+   shared concurrency limit counts each local endpoint once, so
+   direct-only lanes remain available when the Auto pool is full (up to
+   1,024 total local lanes).
 3. Check the impact before choosing **Save auto settings**. At least one
    local text endpoint must fit. Change any saved Vela topic pointing to a
    departing endpoint first. Disabling Auto removes its Vela preference
