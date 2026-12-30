@@ -15,20 +15,18 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name != 'release'
+    if: github.event_name == 'workflow_dispatch'
     name: Build, package and verify ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        # Select rows before runner allocation; automatic validation is Linux only.
-        include: >-
-          ${{ fromJSON(format('[{0}{1}]',
-            '{"runner":"ubuntu-24.04","platform":"linux-x86_64","target":"x86_64-unknown-linux-gnu","machine":"x86_64","deb":"amd64"},{"runner":"ubuntu-24.04-arm","platform":"linux-aarch64","target":"aarch64-unknown-linux-gnu","machine":"aarch64","deb":"arm64"}',
-            github.event_name == 'workflow_dispatch'
-              && ',{"runner":"macos-15-intel","platform":"macos-x86_64","target":"x86_64-apple-darwin","machine":"x86_64"},{"runner":"macos-15","platform":"macos-arm64","target":"aarch64-apple-darwin","machine":"arm64"}'
-              || '')) }}
+        include:
+          - {"runner": "ubuntu-24.04", "platform": "linux-x86_64", "target": "x86_64-unknown-linux-gnu", "machine": "x86_64", "deb": "amd64"}
+          - {"runner": "ubuntu-24.04-arm", "platform": "linux-aarch64", "target": "aarch64-unknown-linux-gnu", "machine": "aarch64", "deb": "arm64"}
+          - {"runner": "macos-15-intel", "platform": "macos-x86_64", "target": "x86_64-apple-darwin", "machine": "x86_64"}
+          - {"runner": "macos-15", "platform": "macos-arm64", "target": "aarch64-apple-darwin", "machine": "arm64"}
     env:
       RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -56,9 +54,7 @@ jobs:
           actual=$(git log -1 --format=%H)
           printf 'Checked out %s (tree %s) on %s %s\n' "$actual" "$(git rev-parse HEAD^{tree})" "$(uname -s)" "$(uname -m)"
           [[ "$actual" == "$GITHUB_SHA" && "$(uname -m)" == "$EXPECTED_MACHINE" ]]
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$GITHUB_REF" == refs/heads/main && "$EXPECTED_SHA" == "$actual" ]]
-          fi
+          [[ "$GITHUB_REF" == refs/heads/main && "$EXPECTED_SHA" == "$actual" ]]
       - name: Verify pinned Platform build components
         run: python3 -B tests/test_platform_components.py
       - name: Test release and notice handling
@@ -80,7 +76,7 @@ jobs:
           env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
           cache-bin: 'false'
           cache-workspace-crates: 'false'
-          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build, package and verify installed tarball and Debian binary
         run: |
           set -euo pipefail
@@ -129,7 +125,7 @@ jobs:
       - name: Retain exact native release inputs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ github.event_name == 'workflow_dispatch' && 'router-release' || github.event_name == 'pull_request' && 'router-pr' || 'router-ci' }}-${{ matrix.platform }}-${{ github.sha }}
+          name: router-release-${{ matrix.platform }}-${{ github.sha }}
           path: dist/
           if-no-files-found: error
           compression-level: 0

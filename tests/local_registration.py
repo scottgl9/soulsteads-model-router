@@ -1,7 +1,7 @@
 """Fresh private Router registration and preserved manual setup paths."""
-import contextlib, html, http.client, json, os
+import contextlib, html, http.client, os
 from pathlib import Path
-import re, socket, subprocess, sys, tempfile, time, urllib.parse
+import re, socket, subprocess, sys, tempfile, urllib.parse
 import first_endpoint_setup as fixture
 
 binary = str(Path(sys.argv[1] if len(sys.argv)>1 else 'target/debug/soulsteads-router').resolve())
