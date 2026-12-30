@@ -108,6 +108,21 @@ combined module is unchanged from the final R2 revision.
 The five R1 and five R2 unit-test groups previously passed under locked Rust
 1.100.0 on their own historical feature trees. The consolidated current-main
 candidate still needs fresh exact-tree native tests and independent review.
+To reproduce just the isolated R1/R2 groups from the repository root with the
+Rust toolchain used by the historical fixture runs and pinned native release
+build:
+
+```sh
+cargo +1.100.0 test --locked --bin soulsteads-router team_catalog::tests
+```
+
+Expect exactly ten passing tests (five R1 and five R2). The fixture creates
+its own disposable private SQLite roots and requires no Router listener,
+existing configuration, provider credentials or external endpoint. A passing
+filtered run is only the synthetic qualification; run the ordinary locked
+Router test suite and applicable manual Linux/macOS CI before marking the
+consolidated draft ready.
+
 The pilot does not implement human membership, workload credential expiry,
 production audit, endpoint capability matching, judge/default/fallback or
 session-pin enforcement, real concurrent admission, monetary/token accounting,
