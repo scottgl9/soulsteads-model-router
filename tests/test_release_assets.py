@@ -3,7 +3,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import re
 import runpy
 import shutil
 import subprocess
@@ -206,20 +205,15 @@ assert stat.S_IMODE((root / "smoke.key").stat().st_mode) == 0o600
                        check=True, capture_output=True, timeout=15)
         self.assertEqual(list(scratch.iterdir()), [bundle])
 
-    def test_release_platforms_are_selected_before_runner_allocation(self):
+    def test_manual_release_matrix(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        matrix = workflow.split("\n      matrix:\n", 1)[1].split("\n    env:", 1)[0]
-        # Validate the actual folded expression, not the presence of runner names.
-        # GitHub formats the two JSON fragments before expanding the matrix.
-        expression = matrix.split("        include: >-\n", 1)[1]
-        match = re.fullmatch(
-            r"\s*\$\{\{\s*fromJSON\(format\('\[\{0\}\{1\}\]',\s*"
-            r"'([^']+)',\s*github\.event_name == 'workflow_dispatch'\s*"
-            r"&& '([^']+)'\s*\|\| ''\)\)\s*\}\}\s*",
-            expression,
-        )
-        self.assertIsNotNone(match, "Release matrix must select the macOS suffix only on manual dispatch")
-        linux, manual_suffix = match.groups()
+        triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertNotIn("  push:", triggers)
+        self.assertNotIn("  pull_request:", triggers)
+        self.assertIn("  workflow_dispatch:", triggers)
+        self.assertIn("  build:\n    if: github.event_name == 'workflow_dispatch'\n", workflow)
+        matrix = workflow.split("        include:\n", 1)[1].split("\n    env:", 1)[0]
+        rows = [json.loads(line.strip().removeprefix("- ")) for line in matrix.splitlines()]
         expected_linux = [
             {"runner": "ubuntu-24.04", "platform": "linux-x86_64", "target": "x86_64-unknown-linux-gnu",
              "machine": "x86_64", "deb": "amd64"},
@@ -232,12 +226,7 @@ assert stat.S_IMODE((root / "smoke.key").stat().st_mode) == 0o600
             {"runner": "macos-15", "platform": "macos-arm64", "target": "aarch64-apple-darwin",
              "machine": "arm64"},
         ]
-        for event in ("push", "pull_request", "workflow_dispatch"):
-            with self.subTest(event=event):
-                manual = event == "workflow_dispatch"
-                rows = json.loads("[" + linux + (manual_suffix if manual else "") + "]")
-                self.assertEqual(rows, expected_linux + (expected_macos if manual else []))
-        self.assertIn("  build:\n    if: github.event_name != 'release'\n", workflow)
+        self.assertEqual(rows, expected_linux + expected_macos)
         self.assertIn("  verify-published:\n    if: github.event_name == 'release'", workflow)
 
     def test_actions_only_packages_before_release(self):
