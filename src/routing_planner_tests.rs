@@ -1396,3 +1396,45 @@ async fn shadow_policies_remain_unpinned_while_active_single_kind_requires_pin()
         Err(StatusCode::CONFLICT)
     );
 }
+
+#[test]
+fn decisions_offline_explanation_uses_the_provider_contract() {
+    let mut config = pure_config(json!({"decision_model":"judge","decision_targets":["small"]}));
+    config.routes.push(
+        serde_json::from_value(json!({
+            "name":"decider","kind":"systemone","base_url":"https://example.invalid/v1",
+            "model":"synthetic","safe_concurrency":1,"context_limit":32768,
+            "adapter_version":"openai-decisions-v1","enabled":true,"streaming":false
+        }))
+        .unwrap(),
+    );
+    config.aliases.insert(
+        "judge".into(),
+        serde_json::from_value(json!({
+            "endpoint":"systemone","streaming":false,"context_limit":32768,
+            "routes":[{"route":"decider","priority":0}]
+        }))
+        .unwrap(),
+    );
+    for (input, answer, outcome, target) in [
+        ("hello", Some(0.9), "fixture_decision", Some("small")),
+        ("hello", Some(0.2), "invalid_decision", None),
+        (" ", None, "decision_text_required", None),
+    ] {
+        let raw = json!({"model":"smart","input":input,"max_output_tokens":16}).to_string();
+        let fixture = answer.map(|p| {
+            json!({"model":"synthetic",
+            "usage":{"input_tokens":3,"output_tokens":0,"total_tokens":3},
+            "answers":[{"name":"target","type":"predicate","probability":p}]})
+        });
+        let case = serde_json::from_value(json!({
+            "schema_version":1,"id":"external","endpoint":"responses",
+            "grants":{"synthetic":true,"credential_class":"test","aliases":["smart","small","judge"],
+                "allowed_routes":["local","decider"],"cloud_allowed":true},
+            "raw_body":raw,"input_bytes":raw.len(),"judge_response":fixture,
+            "expected":{"state":if target.is_some() {"deferred"} else {"rejected"},"outcome":outcome,"target":target}
+        })).unwrap();
+        let result = serde_json::to_value(routing_cli::explain(&config, &case).unwrap()).unwrap();
+        assert_eq!(result["matched"], true, "{result}");
+    }
+}

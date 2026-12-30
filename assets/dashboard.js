@@ -1302,10 +1302,10 @@
 
   const routingEndpoints = new Set(["chat", "responses"]);
   const routingProviders = {
-    local: "Local", cloud: "Cloud · OpenAI", mixed: "Mixed · local and cloud",
+    decision: "External decision model", local: "Local", cloud: "Cloud · OpenAI", mixed: "Mixed · local and cloud",
     codex: "Cloud · Codex", copilot: "Cloud · Copilot",
   };
-  const managedRoutingKinds = new Set(["local", "cloud", "mixed"]);
+  const managedRoutingKinds = new Set(["local", "cloud", "mixed", "decision"]);
   const cloudRoutingKinds = new Set(["cloud", "codex", "copilot"]);
 
   function targetChip(data, policy, name) {
@@ -1459,7 +1459,7 @@
     const targetExists = key => typeof key === "string" && Object.hasOwn(catalog, key);
     if (projection.default_target != null && !targetExists(projection.default_target)) return null;
     if (projection.decision_model != null) {
-      if (!targetExists(projection.decision_model) || catalog[projection.decision_model] !== "local"
+      if (!targetExists(projection.decision_model) || !["local", "decision"].includes(catalog[projection.decision_model])
         || !Array.isArray(projection.decision_targets)
         || !projection.decision_targets.every(targetExists)
         || JSON.stringify(Object.keys(catalog).filter(key => projection.decision_targets.includes(key))) !== JSON.stringify(projection.decision_targets)
@@ -1500,9 +1500,9 @@
       if (kind === "codex" || kind === "copilot") return `Cloud / ${kind}`;
       return Object.hasOwn(routingProviders, kind) ? routingProviders[kind] : "Unreported provider";
     };
-    function fillTargets(control, placeholder, localOnly) {
+    function fillTargets(control, placeholder, judgeOnly) {
       const selected = new Set([...control.selectedOptions].map((option) => option.value).filter(Boolean));
-      const entries = Object.entries(catalog).filter(([, kind]) => !localOnly || kind === "local");
+      const entries = Object.entries(catalog).filter(([, kind]) => judgeOnly ? ["local", "decision"].includes(kind) : kind !== "decision");
       const choices = entries.map(([name, kind]) => [name, `${name} · ${providerLabel(kind)}`]);
       const missing = [...selected].filter((name) => !entries.some(([alias]) => alias === name));
       clear(control);
@@ -1513,7 +1513,7 @@
       } else {
         control.value = [...selected][0] ?? "";
       }
-      targetControls.set(control, [placeholder, localOnly]);
+      targetControls.set(control, [placeholder, judgeOnly]);
       return control;
     }
     const section = element("section", undefined, "routing-draft");
@@ -1552,14 +1552,17 @@
     ruleActions.append(preset, add);
     editor.append(rows, ruleActions);
 
-    const useJudge = draftField(editor, "Configure local decision model", "input", { type: "checkbox" });
+    const useJudge = draftField(editor, Object.values(catalog).includes("decision") ? "Configure decision model" : "Configure local decision model", "input", { type: "checkbox" });
     useJudge.parentElement.classList.add("draft-checkbox");
     const judgeFields = element("fieldset", undefined, "draft-grid");
     judgeFields.append(element("legend", "Decision settings"));
-    const judge = fillTargets(draftField(judgeFields, "Decision model", "select", { required: true }), "Choose local model", true);
+    const judge = fillTargets(draftField(judgeFields, "Decision model", "select", { required: true }), "Choose a judge", true);
     const candidates = fillTargets(draftField(judgeFields, "Decision candidates", "select", { multiple: true, required: true, size: 4 }), null, false);
     const timeout = draftField(judgeFields, "Timeout (seconds)", "input", { type: "number", min: "1", max: "30", value: "10", required: true });
     const guidance = draftField(judgeFields, "Operator guidance", "textarea", { rows: 3, maxLength: 4096 });
+    if (Object.values(catalog).includes("decision")) {
+      judgeFields.append(element("p", "An external judge receives the latest user text, operator guidance and eligible model names. The caller must have cloud permission and access to the decision route.", "section-note"));
+    }
     editor.append(judgeFields);
     const actions = element("div", undefined, "draft-actions");
     const validate = element("button", "Validate draft");
@@ -1846,7 +1849,7 @@
       for (const [name, kind] of Object.entries(nextCatalog)) knownProviders.set(name, kind);
       catalog = nextCatalog;
       configIdentity = nextIdentity;
-      for (const [control, [placeholder, localOnly]] of targetControls) fillTargets(control, placeholder, localOnly);
+      for (const [control, [placeholder, judgeOnly]] of targetControls) fillTargets(control, placeholder, judgeOnly);
       syncJudge();
       invalidateEdit();
       syncProviders();
@@ -1932,6 +1935,7 @@
     const shadow = mode === "shadow";
     const known = mode === "active" || shadow;
     const hasJudge = typeof projection.decision_model === "string";
+    const judgeLabel = policy.targets?.[projection.decision_model]?.kind === "decision" ? "External decision model" : "Local decision model";
     const source = element("div", undefined, "flow-source");
     source.append(element("span", "Incoming request", "flow-kicker"),
       element("strong", name || "New virtual alias"), element("span", shadow ? "Shadow · serves default only" : known ? "Active · first match wins" : "Unreported mode", "flow-caption"));
@@ -1991,7 +1995,7 @@
     if (!rules.length) branches.append(element("p", "No ordered rules configured.", "flow-caption"));
     if (edit) branches.append(edit.add());
     if (hasJudge) {
-      const {row, condition, destination} = path(shadow ? "Advisory · off" : "Rule miss", "Local decision model",
+      const {row, condition, destination} = path(shadow ? "Advisory · off" : "Rule miss", judgeLabel,
         shadow ? "Never invoked in shadow mode." : "A failed decision refuses the request; no default or escalation.", projection.decision_model);
       judgePath = row;
       if (shadow) row.classList.add("flow-inactive");
@@ -2030,6 +2034,7 @@
       return node;
     }
     const hasJudge = typeof projection.decision_model === "string";
+    const judgeLabel = policy.targets?.[projection.decision_model]?.kind === "decision" ? "External decision model" : "Local decision model";
     const shadow = mode === "shadow";
     const paths = new Map();
     let baseline;
@@ -2078,8 +2083,8 @@
     });
     list.append(thead, body);
     if (rules.length) ruleStep.append(list);
-    const decisionStep = step("Local decision model", shadow ? "Never invoked in shadow mode."
-      : hasJudge ? "On a rule miss, the local judge chooses only among eligible candidates. It cannot grant cloud access."
+    const decisionStep = step(judgeLabel, shadow ? "Never invoked in shadow mode."
+      : hasJudge ? "On a rule miss, the judge chooses only among eligible candidates. It cannot grant cloud access."
         : "Off. Unmatched requests skip this step.");
     if (hasJudge) {
       const candidates = Array.isArray(projection.decision_targets) ? projection.decision_targets.filter((t) => typeof t === "string") : [];

@@ -106,6 +106,25 @@ pub(super) async fn refresh_one(runtime: Arc<Runtime>, idx: usize) -> bool {
     outcome == RefreshOutcome::Busy
 }
 
+// Audio services advertise models but need not expose chat, health or telemetry.
+// Keep normal qualification for any route also serving a non-audio alias.
+fn audio_only(config: &config::Config, route: &str) -> bool {
+    let mut audio = false;
+    for alias in config.aliases.values() {
+        if alias.routes.iter().any(|r| r.enabled && r.route == route) {
+            if !alias.endpoint.is_audio() {
+                return false;
+            }
+            audio = true;
+        }
+    }
+    audio
+        && !config
+            .routes
+            .iter()
+            .any(|r| r.enabled && r.physical_route.as_deref() == Some(route))
+}
+
 async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
     let route = &runtime.policy.routes[idx].config;
     if !route.enabled || route.kind == RouteKind::Systemone {
@@ -215,8 +234,10 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
             "expected_model_present",
         )
     }
-    if route.kind == RouteKind::Cloud {
-        // Authenticated /v1/models above is the readiness check; OpenAI has no /health.
+    let discovery_only =
+        route.kind == RouteKind::Cloud || audio_only(&runtime.policy.config, &route.name);
+    if discovery_only {
+        // Model discovery is the readiness check for these providers.
         record_probe(
             &runtime,
             idx,
@@ -294,10 +315,8 @@ async fn refresh_once(runtime: Arc<Runtime>, idx: usize) -> RefreshOutcome {
         return RefreshOutcome::Busy;
     };
     let epoch = runtime.observations.lock().unwrap()[idx].invalidation_epoch;
-    if route.kind == RouteKind::Cloud {
-        // The authenticated model listing above proves the credential and the
-        // model. A completion probe would be billed on every refresh, even when
-        // nothing routes here, so cloud routes are never sent one.
+    if discovery_only {
+        // Avoid paid cloud inference and unsupported chat probes on audio backends.
         let mut observations = runtime.observations.lock().unwrap();
         if observations[idx].invalidation_epoch == epoch {
             let now = Instant::now();
@@ -528,6 +547,13 @@ async fn refresh_route(app: &AppState, idx: usize) {
     }
     loop {
         let runtime = app.current();
+        if audio_only(
+            &runtime.policy.config,
+            &runtime.policy.routes[idx].config.name,
+        ) {
+            refresh_route_health(app, runtime, idx).await;
+            continue;
+        }
         tokio::join!(
             refresh_route_health(app, runtime.clone(), idx),
             crate::backend_telemetry::refresh(runtime, idx)
@@ -903,7 +929,7 @@ fn routing_policies_payload(config: &config::Config, credentials: &[&config::Cre
             } else {
                 json!({
                     "kind": kind,
-                    "endpoints": config.aliases.get(target).map(|_| ["chat"]),
+                    "endpoints": config.aliases.get(target).map(|a| [a.endpoint.as_str()]),
                     "routes": reachable_routes(config, target),
                 })
             };

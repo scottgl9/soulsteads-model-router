@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "decision-example",
+  "endpoint": "responses",
+  "grants": {
+    "synthetic": true,
+    "credential_class": "interactive",
+    "aliases": [
+      "smart",
+      "decide",
+      "fast",
+      "expert"
+    ],
+    "allowed_routes": [
+      "decision-provider",
+      "fast-local",
+      "expert-local"
+    ],
+    "cloud_allowed": true
+  },
+  "raw_body": "{\"model\":\"smart\",\"input\":\"Explain how a compiler works.\"}",
+  "input_bytes": 57,
+  "judge_response": {
+    "model": "decision-model",
+    "answers": [
+      {
+        "name": "target",
+        "type": "choice",
+        "choice": "expert",
+        "confidence": 0.9,
+        "probabilities": [
+          {
+            "value": "expert",
+            "probability": 0.9
+          },
+          {
+            "value": "fast",
+            "probability": 0.1
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 42,
+      "output_tokens": 0,
+      "total_tokens": 42
+    }
+  },
+  "expected": {
+    "state": "deferred",
+    "outcome": "fixture_decision",
+    "target": "expert"
+  }
+}

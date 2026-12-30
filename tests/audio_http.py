@@ -68,12 +68,15 @@ class Upstream(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        self.server.probes.put(self.path)
         self.reply(200, "application/json", json.dumps({"data": [{"id": SPEECH_MODEL}, {"id": TRANSCRIBE_MODEL}]}).encode())
 
     def do_POST(self):
         self.connection.settimeout(3)
         data = self.rfile.read(int(self.headers["Content-Length"]))
-        if self.path in (SPEECH, TRANSCRIBE):
+        if self.path not in (SPEECH, TRANSCRIBE):
+            self.server.probes.put(self.path)
+        else:
             self.server.calls.put((self.path, self.headers["Content-Type"], self.headers.get("Authorization"), data))
         if self.path == SPEECH:
             invalid = json.loads(data)["input"] == "bad upstream"
@@ -102,6 +105,7 @@ class AudioHTTP(unittest.TestCase):
               ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream):
             here = Path(tmp)
             upstream.calls = queue.Queue()
+            upstream.probes = queue.Queue()
             for name, value in (("client", CLIENT), ("limited", LIMITED), ("asr-upstream", UPSTREAM)):
                 target = here / name
                 target.write_text(value + "\n")
@@ -130,6 +134,9 @@ class AudioHTTP(unittest.TestCase):
                 try:
                     self.wait_for_router(child, here / "router.log")
                     self.check_routes(upstream.calls, speech_alias, stt_alias)
+                    for _ in range(2):
+                        self.assertEqual(upstream.probes.get(timeout=3), "/v1/models")
+                    self.assertTrue(upstream.probes.empty(), "Unexpected non-audio qualification request")
                 finally:
                     if child.poll() is None:
                         child.send_signal(signal.SIGINT)

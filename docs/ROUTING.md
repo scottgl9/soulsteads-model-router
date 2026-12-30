@@ -15,7 +15,7 @@ Codex, and Copilot aliases. Existing aliases are unchanged when
 For authenticated Chat Completions and Responses requests:
 
 1. Evaluate rules in their configured order. The first matching rule wins.
-2. If no rule matches and `decision_model` is configured, ask that local model
+2. If no rule matches and `decision_model` is configured, ask that judge
    to choose from `decision_targets` that the caller is authorized to use on
    this endpoint. Managed-local candidates must also fit the normalized request
    and at least one enabled, authorized physical route's capabilities and
@@ -162,7 +162,10 @@ A judge choice outside the filtered list is invalid, even if the alias is
 otherwise authorized. A single remaining candidate still goes through the
 configured judge; failures do not become a fallback or bypass.
 
-**Managed local judge requirements:**
+Choose a managed local chat judge or [a dedicated external decision
+model](#route-generation-with-a-decision-model). Each uses its own request and answer format.
+
+**Managed local judge requirements**
 
 - The judge is a managed local chat alias, including a qualified local Headroom adapter. Native cloud, passthrough and embedding judges are not accepted.
 - It receives a nonstreaming, tool-less request with a 128-token output cap: fixed selector instruction, optional operator guidance and serialized normalized inspection copy as untrusted task data.
@@ -406,7 +409,9 @@ tokenizer or use a prompt estimate to reject or certify that request. Without a
 configured tokenizer, the shared serving estimate applies. A retained target is
 still subject to prompt sizing, runtime and provider checks during serving.
 If judging is needed, no supplied result yields `judge_not_run`, no target and no
-fallback. Optional `judge_response` supplies the complete synthetic Chat response
+fallback. For a dedicated decision alias, `judge_response` can contain a synthetic provider
+reply for the configured adapter, with the question name `target` and the configured
+provider model. For a local chat judge, `judge_response` supplies the complete synthetic Chat response
 envelope; it must satisfy the same single-choice, stopped, tool-less, target-only
 JSON parser and filtered candidate constraints as serving. It never proves the
 judge could actually run. Unused judge recordings are rejected.
@@ -449,7 +454,7 @@ exact model and backend versions against representative, sanitized tasks.
    task classes. Full request size helps enforce limits; it is not a reliable
    estimate of reasoning difficulty. A short question can need complex reasoning,
    while a large extraction task may be well suited to a local model.
-3. **Judge only the ambiguous cases.** Give the local judge clear operator
+3. **Judge only the ambiguous cases.** Give the judge clear operator
    guidance about each target's demonstrated strengths. Alias names alone do
    not encode performance. The current guidance/target-list contract supports
    this manually; it does not supply measured model profiles, calibrated
@@ -631,7 +636,94 @@ upload limits. A decision larger than its configured cap is rejected.
 It makes one upstream decision attempt within the class and route budgets. The provider receives only its configured bearer when
 applicable. There are no background discovery calls. Inspect the latest
 request receipt for provider model confirmation when the backend
-reports it. The internal policy judge uses a local chat alias.
+reports it.
+
+### Route generation with a decision model
+
+Try the [loopback example](../config/decisions.loopback.example.yaml) with
+a saved synthetic reply. Run this from the repository root. It makes no
+network calls and needs no keys or model weights.
+
+```sh
+soulsteads-router routing explain config/decisions.loopback.example.yaml examples/decision-case.json
+```
+
+Expect `"matched": true` and the target `expert`. To run live, edit the
+example's model IDs, provider addresses and client key path, then run
+`soulsteads-router --check-config` with the edited file.
+
+Set `decision_model` to a dedicated decision alias such as `decide` above.
+In the dashboard, choose **Configure decision model** in a routing policy
+draft. The same policy in YAML looks like this.
+
+```yaml
+routing_policies:
+  smart:
+    decision_model: decide
+    decision_targets: [fast, expert]
+    decision_timeout_seconds: 3
+    decision_prompt: "Use fast for routine conversation and expert for complex reasoning."
+```
+
+First define `fast` and `expert` as generation aliases. Grant the calling
+credential `smart`, `decide` and the permitted generation aliases. Include
+`decision-provider` and the permitted generation routes in `allowed_routes`
+and explicitly set `cloud_allowed: true`. This grant is required even for a
+private decision service. Keep the list narrow. A cloud grant can also
+enable other cloud routes already listed for this credential.
+
+Send a Chat Completions or Responses request with `model: smart`. On a rule
+miss without a session pin, the Router sends the latest user text, the
+eligible model names and operator guidance to the judge. Previous turns,
+developer messages, tools and client headers stay out of this request.
+User text may contain sensitive data. Only enable this policy where that
+disclosure is appropriate. A request without user text cannot be judged.
+The normalized request must fit the 32 KiB routing limit.
+
+With multiple candidates, the judge answers one `choice` question named
+`target`. With one candidate it answers a suitability predicate and must
+return probability above 0.5. Refusal, timeout, an invalid distribution or
+an unauthorized choice stops dispatch. A valid selection sends the original
+request through the selected model's normal checks. Look for
+`x-soulsteads-router-routing-reason: decision` on the response.
+Shadow mode never invokes the judge.
+
+### OpenAI Decisions
+
+To use the [OpenAI Decisions API](https://developers.openai.com/api/reference/resources/decisions/methods/create)
+as the upstream, keep the scoped `systemone` route and alias above and
+replace these route fields. Use a model enabled for Decisions on your
+account and store its API key in a private file.
+
+```yaml
+    base_url: https://api.openai.com/v1
+    model: gpt-6-luna
+    adapter_version: openai-decisions-v1
+    credential_file: /absolute/private/openai.key
+```
+
+The adapter posts to `/decisions`. The native `systemone-v1` adapter posts
+to `/systemone`. Both can answer direct decision requests or act as policy
+judges. A direct request returns the decision without calling a generator.
+
+```sh
+curl -fsS "$ROUTER_URL/v1/decisions" \
+  -H "Authorization: Bearer $ROUTER_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"decide","input":"My screen arrived cracked.",
+       "questions":[{"name":"damaged","type":"predicate",
+                     "instructions":"Is the customer reporting damage?"}]}'
+```
+
+Expect an `answers` array in question order and the Router alias in `model`.
+This endpoint supports text input and one to four uniquely named questions
+with text instructions. Use `predicate`, `choice` with 2–255 distinct string
+values and optional descriptions, or `score` with 2–10 text labels. Images,
+message arrays, boolean choices, level descriptions and cache controls are
+outside this subset. A provider refusal fails the request. Provider usage
+is included when supplied. Native structured state sent to an OpenAI
+upstream is serialized as text. Native predicates with custom criteria
+require a native upstream.
 
 ### Native System One access
 

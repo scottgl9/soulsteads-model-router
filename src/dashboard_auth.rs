@@ -472,7 +472,13 @@ async fn router_status(State(console): State<Shared>, headers: HeaderMap) -> Res
             .keys()
             .chain(config.codex.alias.iter())
             .chain(config.copilot.models.iter().map(|model| &model.alias))
-            .filter(|alias| config::concrete_routing_target(config, alias))
+            .filter(|alias| {
+                config::concrete_routing_target(config, alias)
+                    || config
+                        .aliases
+                        .get(*alias)
+                        .is_some_and(|a| a.endpoint == config::Endpoint::Systemone)
+            })
             .map(|alias| (alias, crate::routing_plan::kind_of(config, alias)))
             .collect();
         payload["routing_authoring"] = json!({"targets": targets});

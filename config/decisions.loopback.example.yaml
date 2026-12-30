@@ -1,0 +1,66 @@
+# Replace the provider model IDs and the private client key path.
+# This example uses a loopback Decisions server and two local generation servers.
+listener_mode: loopback
+bind: 127.0.0.1
+port: 14831
+credentials:
+  - name: chat-client
+    class: interactive
+    key_file: /absolute/private/path/to/chat-client.key
+    aliases: [smart, decide, fast, expert]
+    allowed_routes: [decision-provider, fast-local, expert-local]
+    # Required for any dedicated decision provider, including loopback.
+    cloud_allowed: true
+routes:
+  - name: decision-provider
+    kind: systemone
+    base_url: http://127.0.0.1:14832/v1
+    private_http_ip: 127.0.0.1
+    model: decision-model
+    adapter_version: openai-decisions-v1
+    safe_concurrency: 2
+    context_limit: 65536
+    streaming: false
+    enabled: true
+  - name: fast-local
+    kind: local
+    base_url: http://127.0.0.1:14833/v1
+    model: fast-model
+    adapter_version: openai-chat-v1
+    safe_concurrency: 2
+    context_limit: 16384
+    capabilities: [text, responses]
+    streaming: false
+    enabled: true
+  - name: expert-local
+    kind: local
+    base_url: http://127.0.0.1:14834/v1
+    model: expert-model
+    adapter_version: openai-chat-v1
+    safe_concurrency: 1
+    context_limit: 32768
+    capabilities: [text, responses]
+    streaming: false
+    enabled: true
+aliases:
+  decide:
+    endpoint: systemone
+    context_limit: 65536
+    streaming: false
+    routes: [{route: decision-provider, priority: 10}]
+  fast:
+    context_limit: 16384
+    capabilities: [text, responses]
+    streaming: false
+    routes: [{route: fast-local, priority: 10}]
+  expert:
+    context_limit: 32768
+    capabilities: [text, responses]
+    streaming: false
+    routes: [{route: expert-local, priority: 10}]
+routing_policies:
+  smart:
+    decision_model: decide
+    decision_targets: [fast, expert]
+    decision_timeout_seconds: 3
+    decision_prompt: "Use fast for routine conversation and expert for complex reasoning."

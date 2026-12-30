@@ -550,3 +550,73 @@ fn score_requires_the_weighted_rubric_index() {
         &json!({"type":"score","criteria":["only"]})
     ));
 }
+
+#[tokio::test]
+async fn openai_decisions_preserve_client_order_and_enforce_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = configuration(dir.path(), listener.local_addr().unwrap());
+    config["routes"][0]["adapter_version"] = json!("openai-decisions-v1");
+    let app = Arc::new(AppState::new(dir.path().join("unused"), load(&config).unwrap()).unwrap());
+    let router = Router::new()
+        .route("/v1/decisions", post(dispatch))
+        .with_state(app.clone());
+    let path = "/v1/decisions";
+    let body = json!({"model":"decide","input":"broken screen","questions":[
+        {"name":"urgent","type":"predicate","instructions":"Is this urgent?"},
+        {"name":"impact","type":"score","instructions":"Rate impact","levels":[{"label":"low"},{"label":"high"}]},
+        {"name":"department","type":"choice","instructions":"Select department","choices":[{"value":"sales"},{"value":"repair"}]}
+    ]});
+    for key in [PRIVATE_KEY, WILDCARD_KEY] {
+        assert_eq!(
+            invoke(&router, path, Some(key), body.clone())
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    for invalid in [
+        json!([body["questions"][0], body["questions"][0]]),
+        json!([{"name":"a","type":"choice","instructions":"Test","choices":[{"value":"x"},{"value":"x"}]}]),
+        json!([{"name":"b","type":"predicate","instructions":"Test","extra":true}]),
+    ] {
+        let mut request = body.clone();
+        request["questions"] = invalid;
+        assert_eq!(
+            invoke(&router, path, Some(CLIENT_KEY), request)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(app.current().route_attempts[0].load(Ordering::Relaxed), 0);
+    let provider = tokio::spawn(async move {
+        axum::serve(listener,Router::new().route("/v1/decisions", post(|headers:HeaderMap, Json(request):Json<Value>| async move {
+            assert!(headers.get(header::AUTHORIZATION).is_none());
+            assert!(headers.get("x-api-key").is_none());
+            assert_eq!(request["model"], "provider-decider");
+            assert_eq!(request["input"], "broken screen");
+            let answers: Vec<_> = request["questions"].as_array().unwrap().iter().map(|q|match q["type"].as_str().unwrap(){
+                "predicate" => json!({"name":"urgent","type":"predicate","probability":0.95}),
+                "choice" => json!({"name":"department","type":"choice","choice":"repair","confidence":0.9,
+                    "probabilities":[{"value":"sales","probability":0.1},{"value":"repair","probability":0.9}]}),
+                "score" => json!({"name":"impact","type":"score","score":0.8,"confidence":0.8,
+                    "probabilities":[{"label":"low","value":0,"probability":0.2},{"label":"high","value":1,"probability":0.8}]}),
+                _=> unreachable!(),
+            }).collect();
+            Json(json!({"model":"provider-decider","answers":answers,"usage":{"input_tokens":12,"output_tokens":0,"total_tokens":12,
+                "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}}))
+        }))).await.unwrap();
+    });
+    let response = invoke(&router, path, Some(CLIENT_KEY), body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let reply: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(reply["model"], "decide");
+    assert_eq!(reply["answers"][0]["probability"], 0.95);
+    assert_eq!(reply["answers"][1]["score"], 0.8);
+    assert_eq!(reply["answers"][2]["choice"], "repair");
+    assert_eq!(reply["usage"]["total_tokens"], 12);
+    assert_eq!(reply["usage"]["input_tokens_details"]["cached_tokens"], 0);
+    provider.abort();
+}

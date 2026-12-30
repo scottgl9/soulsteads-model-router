@@ -132,6 +132,26 @@ pub(crate) fn managed_route_granted(
         )
 }
 
+pub(crate) fn judge_usable(
+    config: &config::Config,
+    credential: &config::Credential,
+    model: &str,
+) -> bool {
+    if let Some(alias) = config
+        .aliases
+        .get(model)
+        .filter(|a| a.endpoint == config::Endpoint::Systemone)
+    {
+        return credential.aliases.iter().any(|allowed| allowed == model)
+            && crate::systemone::route_allowed(credential, alias)
+            && alias
+                .enabled_routes(config.routes.iter())
+                .any(|route| route.kind == config::RouteKind::Systemone);
+    }
+    config::local_routing_judge(config, model)
+        && target_usable(config, credential, model, config::RoutingEndpoint::Chat)
+}
+
 pub(crate) fn target_usable(
     config: &config::Config,
     credential: &config::Credential,
@@ -178,6 +198,9 @@ pub(crate) fn kind_of(config: &config::Config, target: &str) -> &'static str {
     }
     let (mut local, mut cloud) = (false, false);
     if let Some(alias) = config.aliases.get(target) {
+        if alias.endpoint == config::Endpoint::Systemone {
+            return "decision";
+        }
         for route in alias.enabled_routes(config.routes.iter()) {
             if route.kind == config::RouteKind::Cloud {
                 cloud = true;
@@ -379,9 +402,7 @@ pub(crate) fn plan_pinned(
         });
     }
     if let Some(model) = &policy.decision_model {
-        if !config::local_routing_judge(config, model)
-            || !target_usable(config, credential, model, config::RoutingEndpoint::Chat)
-        {
+        if !judge_usable(config, credential, model) {
             return Err("decision_not_allowed");
         }
         let candidates: Vec<_> = policy
@@ -402,6 +423,14 @@ pub(crate) fn plan_pinned(
             .collect();
         if candidates.is_empty() {
             return Err("model_not_allowed");
+        }
+        if config.aliases[model].endpoint == config::Endpoint::Systemone
+            && inspection
+                .text
+                .as_deref()
+                .is_none_or(|t| t.trim().is_empty())
+        {
+            return Err("decision_text_required");
         }
         return Ok(Plan::Judge { candidates });
     }

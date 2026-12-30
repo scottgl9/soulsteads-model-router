@@ -616,7 +616,7 @@ async fn models(State(runtime): State<Arc<Runtime>>, headers: HeaderMap) -> Resp
             let mode = alias.endpoint.as_str();
             if alias.endpoint == Endpoint::Systemone {
                 if systemone::route_allowed(&credential, alias) {
-                    models.push(json!({"id":name,"object":"model","created":0,"owned_by":"soulsteads-router","model_info":{"mode":"chat","decision_backend":mode,"max_request_bytes":alias.context_limit,"supported_endpoints":["/v1/chat/completions","/v1/responses","/v1/systemone"]}}));
+                    models.push(json!({"id":name,"object":"model","created":0,"owned_by":"soulsteads-router","model_info":{"mode":"chat","decision_backend":mode,"max_request_bytes":alias.context_limit,"supported_endpoints":["/v1/chat/completions","/v1/responses","/v1/systemone","/v1/decisions"]}}));
                 }
             } else if alias
                 .enabled_routes(runtime.policy.config.routes.iter())
@@ -657,15 +657,11 @@ async fn models(State(runtime): State<Arc<Runtime>>, headers: HeaderMap) -> Resp
                 })
         };
         let unmatched_is_usable = if let Some(judge) = &policy.decision_model {
-            model_routing::target_usable(
-                &runtime,
-                &credential.config,
-                judge,
-                config::RoutingEndpoint::Chat,
-            ) && policy
-                .decision_targets
-                .iter()
-                .any(|target| target_is_usable(target))
+            routing_plan::judge_usable(&runtime.policy.config, &credential.config, judge)
+                && policy
+                    .decision_targets
+                    .iter()
+                    .any(|target| target_is_usable(target))
         } else {
             policy
                 .default_target
@@ -1039,6 +1035,7 @@ async fn run(mut args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/v1/embeddings", post(current_embeddings))
         .route("/v1/systemone", post(systemone::dispatch))
+        .route("/v1/decisions", post(systemone::dispatch))
         .route("/v1/audio/speech", post(current_speech))
         .route("/v1/audio/transcriptions", post(current_transcriptions))
         .route("/healthz", get(current_health))

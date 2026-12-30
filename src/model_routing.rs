@@ -131,7 +131,7 @@ pub(crate) async fn policy_target(
                 credential,
                 policy,
                 policy.decision_model.as_deref().expect("judge plan"),
-                &judge_view(&inspection.normalized),
+                &inspection,
                 &candidates,
             )
             .await?,
@@ -213,6 +213,7 @@ fn judge_view(request: &Value) -> Value {
 }
 fn plan_failure(code: &'static str) -> Response {
     let status = match code {
+        "decision_text_required" => StatusCode::BAD_REQUEST,
         "decision_input_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
         "no_routing_target" => StatusCode::SERVICE_UNAVAILABLE,
         "continuation_pinned" | "pin_unavailable" => StatusCode::CONFLICT,
@@ -227,11 +228,38 @@ async fn decide(
     credential: &CredentialState,
     policy: &config::RoutingPolicy,
     model: &str,
-    request: &Value,
+    inspection: &crate::routing_plan::Inspection,
     candidates: &[String],
 ) -> Result<String, Response> {
-    let input = serde_json::to_string(request).expect("JSON request");
     let alias = &runtime.policy.config.aliases[model];
+    if alias.endpoint == Endpoint::Systemone {
+        // Never export the full conversation, client metadata, tools, or developer instructions.
+        let text = inspection
+            .text
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "decision_text_required"))?;
+        let request = systemone::routing_question(model, text, candidates, &policy.decision_prompt);
+        let inference = systemone::evaluate(
+            runtime,
+            credential,
+            model,
+            request,
+            text.len(),
+            Instant::now(),
+            false,
+        );
+        let reply = tokio::time::timeout(
+            Duration::from_secs(policy.decision_timeout_seconds),
+            crate::audit::without_request_accounting(inference),
+        )
+        .await
+        .map_err(|_| failure(StatusCode::GATEWAY_TIMEOUT, "decision_timeout"))?
+        .map_err(systemone::DecisionError::response)?;
+        return systemone::routing_choice(&reply, candidates)
+            .map_err(|code| failure(StatusCode::BAD_GATEWAY, code));
+    }
+    let input = serde_json::to_string(&judge_view(&inspection.normalized)).expect("JSON request");
     let judge_request = json!({
         "model":model,"stream":false,"max_tokens":128,
         "messages":[

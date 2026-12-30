@@ -98,6 +98,32 @@ async fn decision_handler(
         .lock()
         .unwrap()
         .push((uri.path().to_owned(), request.clone()));
+    if request["model"] == "judge-provider" {
+        let case = state.decision_target.lock().unwrap().clone();
+        if case == "timeout" {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        let choice = if case == "unknown" { "hidden" } else { "other" };
+        let p = if case == "refuse" { 0.5 } else { 0.9 };
+        let single = matches!(case.as_str(), "single" | "refuse");
+        if uri.path().ends_with("/decisions") {
+            let answer = if single {
+                json!({"name":"target","type":"predicate","probability":p})
+            } else {
+                json!({"name":"target","type":"choice","choice":choice,"confidence":0.9,"probabilities":[
+                    {"value":"target","probability":0.1},{"value":"other","probability":0.9}
+                ]})
+            };
+            return axum::Json(json!({"model":"judge-provider","answers":[answer],"usage":{"input_tokens":3,"output_tokens":0,"total_tokens":3}})).into_response();
+        }
+        let answer = if single {
+            json!({"type":"noul","noul":p})
+        } else {
+            json!({"type":"choice","choice":choice,"confidence":0.9,"probabilities":{"target":0.1,"other":0.9}})
+        };
+        return axum::Json(json!({"model":"judge-provider","answers":{"target":answer}}))
+            .into_response();
+    }
     if request["max_tokens"] == 128 {
         state.decision_calls.fetch_add(1, AtomicOrdering::Relaxed);
         if let Some(status) = *state.decision_status.lock().unwrap() {
@@ -1981,4 +2007,115 @@ async fn capacity_rejected_first_request_does_not_pin_a_session() {
         runtime.pins.lock().unwrap().get(&key, Instant::now()),
         Some(pinned)
     );
+}
+
+#[tokio::test]
+async fn external_decision_routes_only_to_authorized_fitting_targets() {
+    for adapter in ["systemone-v1", "openai-decisions-v1"] {
+        for case in [
+            "choose", "single", "refuse", "unknown", "no-cloud", "no-route", "no-alias", "timeout",
+        ] {
+            let upstream = decision_upstream().await;
+            let single = matches!(case, "single" | "refuse");
+            let fixture = fixture_with_custom_config(
+                &upstream,
+                json!({
+                    "decision_model":"judge","decision_targets":["target","other","hidden"],
+                    "decision_prompt":"Prefer other for long tasks.", "decision_timeout_seconds":1,
+                    "default_target":"target"
+                }),
+                None,
+                true,
+                |config| {
+                    config["routes"].as_array_mut().unwrap().push(json!({
+                        "name":"decision-provider","kind":"systemone","model":"judge-provider",
+                        "base_url":upstream.base_url,"private_http_ip":"127.0.0.1",
+                        "safe_concurrency":1,"context_limit":4096,"adapter_version":adapter,
+                        "streaming":false,"enabled":true,"timeout_seconds":3
+                    }));
+                    config["aliases"]["judge"] = json!({"endpoint":"systemone","context_limit":4096,"streaming":false,
+                    "routes":[{"route":"decision-provider","priority":1}]});
+                    for alias in ["other", "hidden"] {
+                        config["aliases"][alias] = config["aliases"]["target"].clone();
+                    }
+                    let mut other = config["routes"][0].clone();
+                    other["name"] = json!("second");
+                    other["model"] = json!("other-provider");
+                    config["routes"].as_array_mut().unwrap().push(other);
+                    config["aliases"]["other"]["routes"][0]["route"] = json!("second");
+                    let c = &mut config["credentials"][0];
+                    c["cloud_allowed"] = json!(case != "no-cloud");
+                    if !single {
+                        c["aliases"].as_array_mut().unwrap().push(json!("other"));
+                    }
+                    if case == "no-alias" {
+                        c["aliases"] = json!(["smart", "target", "other"]);
+                    }
+                    if case == "no-route" {
+                        c["allowed_routes"] = json!([]);
+                    } else {
+                        c["allowed_routes"] = json!(["shared", "second", "decision-provider"]);
+                    }
+                },
+                |_| {},
+            );
+            *upstream.state.decision_target.lock().unwrap() = case.to_owned();
+            let response = invoke(
+                &fixture,
+                "chat/completions",
+                json!({"model":"smart","max_tokens":16,"messages":[
+                    {"role":"system","content":"private developer context"},
+                    {"role":"user","content":"task data"}
+                ]}),
+            )
+            .await;
+            let calls = upstream.state.requests.lock().unwrap();
+            if case.starts_with("no-") {
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                assert!(calls.is_empty());
+                continue;
+            }
+            let (path, req) = &calls[0];
+            let openai = adapter == "openai-decisions-v1";
+            assert_eq!(
+                path,
+                if openai {
+                    "/v1/decisions"
+                } else {
+                    "/v1/systemone"
+                }
+            );
+            assert_eq!(req[if openai { "input" } else { "state" }], "task data");
+            assert!(!req.to_string().contains("private developer context"));
+            assert!(!req.to_string().contains("hidden"));
+            assert_eq!(req["model"], "judge-provider");
+            if matches!(case, "choose" | "single") {
+                assert_eq!(response.status(), StatusCode::OK, "{adapter} {case}");
+                assert_eq!(calls.len(), 2);
+                assert_eq!(calls[1].0, "/v1/chat/completions");
+                assert_eq!(
+                    calls[1].1["messages"][0]["content"],
+                    "private developer context"
+                );
+                assert_eq!(
+                    calls[1].1["model"],
+                    if single {
+                        "shared-fixture"
+                    } else {
+                        "other-provider"
+                    }
+                );
+            } else {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(
+                    response.status(),
+                    if case == "timeout" {
+                        StatusCode::GATEWAY_TIMEOUT
+                    } else {
+                        StatusCode::BAD_GATEWAY
+                    }
+                );
+            }
+        }
+    }
 }

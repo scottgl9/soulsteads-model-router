@@ -1435,9 +1435,13 @@ fn validate_routing_entries<'a>(
         }
         if let Some(decision_model) = &policy.decision_model
             && !local_routing_judge(config, decision_model)
+            && !config
+                .aliases
+                .get(decision_model)
+                .is_some_and(|a| a.endpoint == Endpoint::Systemone)
         {
             return Err(format!(
-                "decision model for {name} must be a managed local chat alias"
+                "decision model for {name} must be a managed local chat alias or a decision alias"
             ));
         }
     }
@@ -2360,7 +2364,8 @@ mod cloud_policy_tests {
             .unwrap()
             .routes
             .push(fallback);
-        let expected = Some("decision model for smart must be a managed local chat alias");
+        let expected =
+            Some("decision model for smart must be a managed local chat alias or a decision alias");
         check(&config, expected); // Cloud fallback cannot send judge input off-host.
 
         config.aliases.get_mut("judge").unwrap().routes[1].enabled = false;

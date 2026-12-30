@@ -160,6 +160,7 @@ pub(crate) fn explain(config: &config::Config, case: &Case) -> Result<Explanatio
                     | "model_not_allowed"
                     | "decision_not_allowed"
                     | "decision_input_too_large"
+                    | "decision_text_required"
                     | "continuation_pinned"
                     | "no_routing_target"
                     | "incompatible"
@@ -230,7 +231,21 @@ pub(crate) fn explain(config: &config::Config, case: &Case) -> Result<Explanatio
                 facts.push("tokenizer_context");
             }
             if let Some(payload) = &case.judge_response {
-                match routing_plan::parse_decision(payload, &candidates) {
+                let judge = config.routing_policies[requested]
+                    .decision_model
+                    .as_ref()
+                    .expect("judge plan");
+                let alias = &config.aliases[judge];
+                let selected = if alias.endpoint == config::Endpoint::Systemone {
+                    let route = alias
+                        .enabled_routes(config.routes.iter())
+                        .next()
+                        .expect("approved judge route");
+                    crate::systemone::fixture_choice(route, payload, &candidates)
+                } else {
+                    routing_plan::parse_decision(payload, &candidates)
+                };
+                match selected {
                     Ok(target) => Prediction {
                         state: "deferred".into(),
                         outcome: "fixture_decision".into(),
