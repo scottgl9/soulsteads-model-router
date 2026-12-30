@@ -784,7 +784,8 @@ async fn hindsight_safe_errors_redirects_and_response_caps() {
         ),
     ] {
         let mock = memory_mock(code, content_type, body, 0).await;
-        let (_dir, app) = memory_fixture(&mock, json!({}));
+        // Exercise response validation, including the oversized body, before the deadline.
+        let (_dir, app) = memory_fixture(&mock, json!({"timeout_ms": 10000}));
         let (status, output) = memory_call(app, "recall", json!({"query":"hello"})).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{code} {content_type}");
         assert!(!output.to_string().contains("sentinel"));

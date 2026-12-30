@@ -120,7 +120,9 @@ async fn copilot_dispatch_authorized_control_consumes_exactly_once() {
             ("native-chat", "/chat/completions"),
             ("native-responses", "/responses"),
         ] {
-            let before = credential.rate.lock().unwrap().tokens;
+            // Start each protocol at capacity so elapsed time cannot add a partial token.
+            let capacity = f64::from(credential.burst);
+            credential.rate.lock().unwrap().tokens = capacity;
             let response = invoke(runtime.clone(), &headers, alias, endpoint).await;
             assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
             let body = axum::body::to_bytes(response.into_body(), 4096)
@@ -129,9 +131,10 @@ async fn copilot_dispatch_authorized_control_consumes_exactly_once() {
             let body: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(body["error"]["code"], "upstream_auth_error");
             let after = credential.rate.lock().unwrap().tokens;
-            assert!(
-                (before - after - 1.0).abs() < 0.05,
-                "exactly one token per authorized dispatch: {before} -> {after}"
+            assert_eq!(
+                after,
+                capacity - 1.0,
+                "one token per dispatch on {endpoint}"
             );
             assert_eq!(credential.class_semaphore.available_permits(), 1);
         }
