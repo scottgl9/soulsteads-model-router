@@ -107,7 +107,10 @@ Use its printed address, model alias and key file in a local client. To
 pool multiple servers, run `soulsteads-router setup auto URL1 URL2` and
 select the `auto` model in the client. To start with an empty console, use
 `soulsteads-router setup init`.
-[Connect your first model server and try a reply](docs/FIRST-RUN.md)
+[Connect your first model server and try a reply](docs/FIRST-RUN.md).
+Use the [operator console](docs/OPERATOR-CONSOLE.md#configure-and-inspect-auto)
+to choose which local models join Auto, check a client’s options and
+trace a recent routing decision.
 
 ## Guides
 

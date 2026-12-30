@@ -7,6 +7,13 @@
   const refreshButton = byId("refresh-button");
   const signoutButton = byId("signout-button");
   const sessionMode = document.body.hasAttribute("data-operator-session");
+  let sessionEnded = false;
+  let confirmLeaving = () => true;
+  function returnToSignIn() {
+    // Never let a draft's unload prompt keep a revoked session on screen.
+    sessionEnded = true;
+    window.location.replace("/dashboard");
+  }
   if (sessionMode && window.SoulsteadsConfigStorage) {
     byId("storage-panel").hidden = false;
     byId("storage-nav").hidden = false;
@@ -93,6 +100,10 @@
       const visible = views.includes(view) || (view === "all" && !views.includes("all"));
       panel.toggleAttribute("data-view-hidden", !visible);
     }
+    // A single form keeps unsaved Auto and Vela edits across both views.
+    const host = byId(view === "auto" ? "auto-settings-host" : "endpoint-auto-host");
+    const settings = byId("auto-settings");
+    if (settings.parentElement !== host) host.append(settings);
     setMenuOpen(false);
     if (focusHeading && location.hash !== "#router-content") {
       const heading = byId(active.hash.slice(1));
@@ -127,6 +138,7 @@
         accountStatus.textContent = "Passwords do not match.";
         return;
       }
+      if (!confirmLeaving()) return;
       button.disabled = true;
       accountStatus.textContent = "Saving sign-in credentials…";
       try {
@@ -136,7 +148,7 @@
         });
         if (response.status === 204) {
           changeOwner.reset();
-          window.location.replace("/dashboard");
+          returnToSignIn();
           return;
         }
         const result = await response.json().catch(() => ({}));
@@ -214,6 +226,25 @@
   let renderSetupAutoHealth = null;
   let selectedRoute = null;
   let refreshDraft = null;
+  const routeOrder = byId("route-order");
+  const routeLayout = byId("route-layout");
+  const aliasState = byId("alias-state");
+  const aliasContext = byId("alias-context");
+  const telemetryStage = byId("telemetry-stage");
+  const telemetryWindow = byId("telemetry-window");
+  const telemetryOrder = byId("telemetry-order");
+  const probeFilter = byId("probe-filter");
+  const probeKind = byId("probe-kind");
+  const probeOrder = byId("probe-order");
+  const timeline = byId("request-trace");
+  const preferences = byId("preferences");
+  const finder = byId("finder");
+  const finderInput = byId("finder-input");
+  const finderResults = byId("finder-results");
+  let traceId = null;
+  let eventPage = 0;
+  let trafficPeriod = "5m";
+  let polling;
   const routingPreviews = new Map();
   const routingDisclosures = new Map();
   const renderedDisclosures = [];
@@ -229,6 +260,138 @@
     if (className) node.className = className;
     return node;
   }
+
+  // Persist only predefined presentation choices. In particular, never persist
+  // the payload, search terms, credentials, identifiers, drafts or endpoints.
+  const preferenceKey = "soulsteads.router.display.v1";
+  const preferenceForm = byId("preferences-form");
+  const systemDark = matchMedia("(prefers-color-scheme: dark)");
+  const choices = [...preferenceForm.querySelectorAll("select")];
+  function displayOptions(input) {
+    return Object.fromEntries(choices.map(control => {
+      const choice = [...control.options].find(option => option.value === input?.[control.name]);
+      return [control.name, (choice || control.options[0]).value];
+    }));
+  }
+  let display = displayOptions();
+  try { display = displayOptions(JSON.parse(localStorage.getItem(preferenceKey))); } catch {}
+  function paint() {
+    const dark = display.theme === "dark" || (display.theme === "system" && systemDark.matches);
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.documentElement.dataset.density = display.density;
+  }
+  function scheduleRefresh() {
+    clearInterval(polling);
+    const seconds = display.refresh === "default" ? (sessionMode ? 5 : 0) : Number(display.refresh);
+    byId("poll-label").textContent = seconds ? "Refresh every " + seconds + "s" : "Manual refresh";
+    if (seconds) polling = setInterval(() => {
+      if (!document.hidden && (sessionMode || bearerKey)) void loadStatus(true);
+    }, seconds * 1000);
+  }
+  paint();
+  routeLayout.value = display.layout;
+  systemDark.addEventListener("change", paint);
+  byId("open-preferences").addEventListener("click", () => {
+    for (const control of choices) control.value = display[control.name];
+    preferences.showModal();
+    choices[0].focus();
+  });
+  for (const button of document.querySelectorAll("button[data-close]")) {
+    button.addEventListener("click", () => button.closest("dialog").close());
+  }
+  byId("reset-preferences").addEventListener("click", () => {
+    preferenceForm.reset();
+    choices[0].focus();
+  });
+  preferenceForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const next = displayOptions(Object.fromEntries(new FormData(preferenceForm)));
+    if (next.layout !== display.layout) routeLayout.value = next.layout;
+    display = next;
+    preferences.close();
+    paint();
+    scheduleRefresh();
+    eventPage = 0;
+    if (payload) { renderRoutes(payload); renderTelemetry(payload); }
+    try {
+      if (choices.every(control => control.selectedIndex === 0)) localStorage.removeItem(preferenceKey);
+      else localStorage.setItem(preferenceKey, JSON.stringify(display));
+    } catch { setNotice("Preferences applied to this tab. Browser storage is unavailable.", "warning"); }
+  });
+
+  function jumpRoute(name) {
+    if (!namedEntry(payload?.routes, name)) return;
+    filter.value = "";
+    eligibilityFilter.value = "all";
+    selectedRoute = name;
+    selectView("#routes-heading", false, false);
+    renderRoutes(payload);
+    focusRouteElement(renderRouteDetail(payload));
+  }
+
+  function showMatches() {
+    const terms = finderInput.value.trim().toLowerCase().split(/\s+/);
+    const matches = [];
+    function offer(kind, name, open) {
+      if (matches.length < 40 && terms.every(term => (kind + " " + name).toLowerCase().includes(term))) {
+        const control = draftButton("", () => { finder.close(); open(); });
+        control.append(element("strong", name), element("span", kind));
+        matches.push(control);
+      }
+    }
+    for (const link of navigation) if (!link.hidden) {
+      offer("Section", link.textContent.trim(), () => selectView(link.hash));
+    }
+    for (const name of Object.keys(payload?.routes || {})) offer("Route", name, () => jumpRoute(name));
+    for (const name of Object.keys(payload?.alias_catalog || {})) offer("Alias", name, () => {
+      if (!payload) return;
+      aliasFilter.value = name;
+      aliasState.value = aliasContext.value = "";
+      renderAliasCatalog(payload);
+      selectView("#alias-heading");
+    });
+    for (const name of Object.keys(payload?.routing_policies || {})) offer("Policy", name, () => {
+      if (!payload) return;
+      routingFilter.value = name;
+      renderRoutingPolicies(payload);
+      selectView("#routing-heading");
+    });
+    finderResults.replaceChildren(...matches);
+    if (!matches.length) empty(finderResults, "No matches. Try a section or a shorter name.");
+    if (matches.length === 40) finderResults.append(element("p", "Showing the first 40 results. Refine your search to see more.", "section-note"));
+  }
+  function openFinder() {
+    showMatches();
+    finder.showModal();
+    finderInput.focus();
+  }
+  byId("open-finder").addEventListener("click", openFinder);
+  finder.addEventListener("close", () => { finderInput.value = ""; clear(finderResults); });
+  finderInput.addEventListener("input", showMatches);
+  finder.addEventListener("keydown", event => {
+    if (event.key === "Enter" && event.target === finderInput) {
+      event.preventDefault();
+      finderResults.querySelector("button")?.click();
+    }
+    if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault();
+    const controls = [finderInput, ...finderResults.querySelectorAll("button")];
+    const next = controls.indexOf(event.target) + (event.key === "ArrowDown" ? 1 : -1);
+    controls[(next + controls.length) % controls.length].focus();
+  });
+  document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || finder.open || preferences.open || event.altKey) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      openFinder();
+    } else if (event.key === "/" && !event.ctrlKey && !event.metaKey &&
+        !event.target.closest("input, select, textarea, [contenteditable]")) {
+      event.preventDefault();
+      const visible = [...document.querySelectorAll('main input[type="search"]:enabled')].find(input => input.getClientRects().length);
+      if (visible) visible.focus();
+      else openFinder();
+    }
+  });
 
   function clear(node) {
     node.replaceChildren();
@@ -266,13 +429,18 @@
 
   function setActions(connected) {
     refreshButton.disabled = !connected;
+    document.body.toggleAttribute("data-connected", connected);
     signoutButton.disabled = !sessionMode && !connected;
     filter.disabled = !connected || !payload;
     eligibilityFilter.disabled = !connected || !payload;
     downloadButton.disabled = !connected || !payload;
     aliasFilter.disabled = !connected || !payload;
     routingFilter.disabled = !connected || !payload;
-    telemetryFilter.disabled = !connected || !Array.isArray(payload?.realtime_telemetry?.events);
+    for (const control of [routeLayout, routeOrder, aliasState, aliasContext, probeKind, probeOrder, probeFilter,
+      byId("reset-routes"), byId("reset-aliases")]) control.disabled = !connected || !payload;
+    for (const control of [telemetryFilter, telemetryStage, telemetryWindow, telemetryOrder, byId("reset-telemetry")]) {
+      control.disabled = !connected || !Array.isArray(payload?.realtime_telemetry?.events);
+    }
   }
 
   function empty(node, message) {
@@ -282,7 +450,25 @@
 
   function clearData(message) {
     payload = null;
+    if (finder.open) finder.close();
+    clear(finderResults);
+    clear(byId("traffic"));
+    byId("traffic-panel").hidden = true;
+    byId("overview-health").textContent = "Load a status snapshot to see route availability and requests.";
+    byId("alias-count").textContent = "";
+    traceId = null;
+    eventPage = 0;
+    clear(timeline);
+    timeline.hidden = true;
+    aliasState.value = aliasContext.value = probeFilter.value = probeKind.value = "";
+    routeOrder.value = probeOrder.value = "name";
+    telemetryStage.replaceChildren(new Option("All stages", ""));
+    telemetryWindow.value = "";
+    telemetryOrder.value = "latest";
     renderSetupAutoHealth?.();
+    autoSetup = null;
+    autoStale = false;
+    renderAutoMode(null);
     clear(byId("reload-host"));
     document.querySelector(".masthead .subtitle").textContent = "Read-only operator dashboard";
     routingPreviews.clear();
@@ -323,42 +509,388 @@
     return list;
   }
 
-  function renderTelemetry(data) {
-    const node = byId("realtime-telemetry"); clear(node);
-    const telemetry = data.realtime_telemetry;
-    if (!Array.isArray(telemetry?.events)) return empty(node, "Request telemetry is unavailable in this status snapshot.");
-    if (!telemetry.events.length) return empty(node, "No request lifecycle events yet.");
-    node.append(element("p", `Repetition detected: ${number(telemetry.repetition_detected_total)} · Agent loops: ${number(telemetry.agent_loop_detected_total)} · retained events: ${number(telemetry.retained)}`, "section-note"));
-    const query = telemetryFilter.value.trim().toLowerCase();
-    const matching = telemetry.events.filter(event => !query || [event.request_id, event.stage, event.alias, event.route]
-      .some(field => typeof field === "string" && field.toLowerCase().includes(query)));
-    const shown = matching.slice(0, 30);
-    node.append(element("p", `Showing ${shown.length} of ${matching.length} ${query ? "matching events" : "recent events"} in this snapshot.`, "section-note"));
-    if (!shown.length) {
-      node.append(element("p", "No events in this snapshot match your search.", "empty"));
+  function renderTimeline(events) {
+    timeline.hidden = !traceId;
+    clear(timeline);
+    if (!traceId) return;
+    const stages = events.filter(event => event.request_id === traceId).reverse();
+    const title = element("h3", "Request timeline");
+    title.tabIndex = -1;
+    const close = draftButton("Close timeline", () => {
+      traceId = null;
+      renderTimeline([]);
+      telemetryFilter.focus();
+    });
+    const header = element("div", undefined, "dialog-title");
+    header.append(title, close);
+    timeline.append(header, element("code", traceId));
+    if (!stages.length) {
+      timeline.append(element("p", "This request is no longer in the latest snapshot.", "empty"));
       return;
     }
+    timeline.append(element("p", "All retained stages with this request ID, oldest first.", "section-note"));
+    const list = element("ol", undefined, "timeline-events");
+    for (const event of stages) {
+      const step = element("li");
+      step.append(element("strong", value(event.stage).replaceAll("_", " ")),
+        element("span", number(event.elapsed_ms) + " ms", "duration"),
+        element("p", [event.endpoint, event.alias, event.route, event.detail].filter(Boolean).join(" · "), "section-note"));
+      list.append(step);
+    }
+    timeline.append(list);
+  }
+
+  function openTrace(id) {
+    if (!payload) return;
+    traceId = id;
+    selectView("#telemetry-heading", false, false);
+    renderTimeline(payload.realtime_telemetry?.events || []);
+    focusRouteElement(timeline.querySelector("h3"));
+  }
+
+  function renderTelemetry(data) {
+    const node = byId("realtime-telemetry");
+    clear(node);
+    const telemetry = data.realtime_telemetry;
+    const events = Array.isArray(telemetry?.events) ? telemetry.events : [];
+    renderTimeline(events);
+    const stage = telemetryStage.value;
+    const stages = [...new Set(events.map(event => event.stage).filter(Boolean))].sort();
+    if (stage && !stages.includes(stage)) stages.push(stage);
+    telemetryStage.replaceChildren(new Option("All stages", ""), ...stages.map(value => new Option(value.replaceAll("_", " "), value)));
+    telemetryStage.value = stage;
+    if (!Array.isArray(telemetry?.events)) return empty(node, "Request telemetry is unavailable in this status snapshot.");
+    if (!events.length) return empty(node, "No request lifecycle events yet.");
+    const totals = element("div", undefined, "event-totals");
+    for (const [label, total] of [["Retained events", telemetry.retained ?? events.length], ["Repetitions", telemetry.repetition_detected_total], ["Agent loops", telemetry.agent_loop_detected_total]]) {
+      totals.append(element("span", label + " · " + number(total)));
+    }
+    node.append(totals);
+    const query = telemetryFilter.value.trim().toLowerCase();
+    const matching = events.filter(event =>
+      (!stage || event.stage === stage) &&
+      (!telemetryWindow.value || (Number.isFinite(event.age_seconds) && event.age_seconds <= Number(telemetryWindow.value))) &&
+      (!query || [event.request_id, event.stage, event.endpoint, event.alias, event.route, event.detail]
+        .some(field => typeof field === "string" && field.toLowerCase().includes(query))));
+    if (telemetryOrder.value === "elapsed") matching.sort((a, b) => (b.elapsed_ms ?? -1) - (a.elapsed_ms ?? -1));
+    const size = Number(display.limit);
+    eventPage = Math.min(eventPage, Math.max(0, Math.ceil(matching.length / size) - 1));
+    const start = eventPage * size;
+    const shown = matching.slice(start, start + size);
+    if (!shown.length) {
+      node.append(element("p", query ? "No events in this snapshot match your search." : "No events in this snapshot match your filters.", "empty"));
+      return;
+    }
+    const pager = element("div", undefined, "pager");
+    pager.append(element("span", "Showing " + (start + 1) + "–" + (start + shown.length) + " of " + matching.length + " events"));
+    if (matching.length > size) {
+      for (const [label, delta] of [["Previous events", -1], ["Next events", 1]]) {
+        const page = draftButton(label, () => {
+          eventPage += delta;
+          renderTelemetry(payload);
+          node.querySelector(".pager button:enabled")?.focus();
+        });
+        page.disabled = delta < 0 ? !start : start + size >= matching.length;
+        pager.append(page);
+      }
+    }
+    node.append(pager);
     const list = element("ol", undefined, "telemetry-events");
     for (const event of shown) {
       const item = element("li");
-      item.append(element("strong", `${value(event.stage).replaceAll("_", " ")} · ${number(event.elapsed_ms)} ms`));
-      const routing = [event.alias && `Alias: ${event.alias}`, event.route && `Route: ${event.route}`].filter(Boolean);
-      if (routing.length) item.append(element("span", routing.join(" · ")));
-      if (event.detail) item.append(element("span", event.detail));
+      const body = element("div");
+      body.append(element("strong", value(event.stage).replaceAll("_", " ")),
+        element("span", [event.endpoint, event.alias, event.route, age(event.age_seconds)].filter(Boolean).join(" · "), "section-note"));
+      if (event.detail) body.append(element("span", event.detail));
+      if (event.request_id) body.append(element("code", event.request_id));
+      item.append(body, element("span", number(event.elapsed_ms) + " ms", "duration"));
       if (event.request_id) {
-        const identity = element("span", "Request ID: ");
-        identity.append(element("code", event.request_id)); item.append(identity);
+        const trace = draftButton("Trace request", () => openTrace(event.request_id));
+        trace.dataset.eventId = String(event.seq);
+        item.append(trace);
       }
       list.append(item);
     }
     node.append(list);
   }
+
+  const attentionOrder = ["unavailable", "full", "unknown", "disabled", "eligible"];
+  function freeSlots(route) {
+    if (!["eligible", "full"].includes(routeEligibility(route))) return -1;
+    return Math.max(0, route.limit - route.active);
+  }
+  function capacityBar(route) {
+    if (!Number.isSafeInteger(route?.active) || !Number.isSafeInteger(route.limit) || route.limit <= 0 || route.active < 0) return null;
+    const meter = element("progress", undefined, "capacity-meter " + routeEligibility(route));
+    meter.max = route.limit;
+    meter.value = route.active;
+    meter.setAttribute("aria-label", route.active + " of " + route.limit + " slots in use");
+    return meter;
+  }
+
+  function renderTraffic(data) {
+    const node = byId("traffic");
+    clear(node);
+    const key = "attempts_" + trafficPeriod;
+    const entries = Object.entries(data.routes || {}).filter(([, route]) => route);
+    byId("traffic-panel").hidden = !entries.length;
+    if (!entries.length) return;
+    const measured = entries.filter(([, route]) => Number.isSafeInteger(route[key]) && route[key] >= 0);
+    const total = measured.reduce((count, [, route]) => count + route[key], 0);
+    const caption = element("p", number(total) + (total === 1 ? " route attempt" : " route attempts") +
+      (measured.length < entries.length ? " across " + measured.length + " reporting routes" : "") +
+      ". A request can try more than one route.", "section-note");
+    if (!measured.length) return empty(node, "Attempt counts are unavailable for this period.");
+    node.append(caption);
+    if (!total) return;
+    const chart = element("ol", undefined, "traffic-bars");
+    measured.sort(([a, left], [b, right]) => right[key] - left[key] || a.localeCompare(b));
+    for (const [name, route] of measured.slice(0, 6)) {
+      if (!route[key]) continue;
+      const row = element("li");
+      const control = draftButton(name, () => jumpRoute(name));
+      control.className = "text-action";
+      const bar = element("progress");
+      bar.setAttribute("aria-label", name + " share of route attempts");
+      bar.max = total;
+      bar.value = route[key];
+      row.append(control, bar, element("span", number(route[key]) + " · " + percent(100 * route[key] / total)));
+      chart.append(row);
+    }
+    node.append(chart);
+    if (measured.length > 6 && measured[6][1][key]) node.append(element("p", "Six busiest routes shown.", "section-note"));
+  }
+
+  function filterRoutesBy(state) {
+    if (!payload) return;
+    eligibilityFilter.value = state;
+    filter.value = "";
+    renderRoutes(payload);
+    renderRouteDetail(payload);
+    selectView("#routes-heading");
+  }
+
+  // The running pool comes from the authenticated status snapshot. Its
+  // lifetime is independent of the saved setup file and any local drafts.
+  const managedSetup = sessionMode && document.body.hasAttribute("data-first-endpoint");
+  const autoNav = byId("auto-nav"), autoPanel = byId("auto-panel");
+  const autoClient = byId("auto-client"), autoSize = byId("auto-size");
+  const autoStream = byId("auto-stream"), autoTools = byId("auto-tools");
+  let autoSetup = null, autoStale = false;
+  let autoStart = !location.hash && display.start === "auto";
+
+  function autoGrants(data, name) {
+    return Object.entries(data?.credentials || {}).flatMap(([client, credential]) => {
+      const routes = namedEntry(credential?.aliases, name);
+      return Array.isArray(routes) ? [{client, routes: new Set(routes.map(entry => entry?.route))}] : [];
+    });
+  }
+
+  function projectedRoutes(data, pool, grants, preview) {
+    const tokenCount = autoSize.valueAsNumber;
+    const feature = preview && (
+      (!autoSize.validity.valid || (autoSize.value && !Number.isSafeInteger(tokenCount))) ? "invalid_size" :
+      tokenCount > pool.context_limit ? "alias_context" :
+      autoStream.checked && !pool.streaming ? "alias_stream" :
+      autoTools.checked && !pool.tools ? "alias_tools" : null);
+    const access = preview && autoClient.value ? grants.filter(grant => grant.client === autoClient.value) : grants;
+    return Object.entries(pool.routes || {}).map(([name, spec]) => {
+      const route = namedEntry(data.routes, name);
+      const reason = !spec?.included ? spec?.reason || "outside" :
+        !access.some(grant => grant.routes.has(name)) ? "not_granted" :
+        feature || (preview && autoTools.checked && !spec.tools ? "tools" : null)
+        || (preview && autoStream.checked && !spec.streaming ? "streaming" : null)
+        || (spec.reason === null && route && safeNumber(route.limit) !== null &&
+           safeNumber(route.active) !== null ? (route.active >= route.limit ? "full" : null) : spec.reason || "unknown");
+      return {name, spec, route, reason};
+    });
+  }
+
+  function previewAuto() {
+    const pool = payload?.auto_selection;
+    if (pool?.mode !== "active") return;
+    const rows = projectedRoutes(payload, pool, autoGrants(payload, pool.name), true);
+    const reasons = {
+      cloud: "Cloud endpoints require an explicit alias", embedding: "Embeddings only", systemone: "SystemOne route",
+      excluded: "Reserved for direct requests", non_text: "Text chat unavailable", disabled: "Disabled", outside: "Outside this pool",
+      context: "Below the pool’s context limit", not_granted: "No matching client grant",
+      alias_context: "Above the Auto context limit", alias_tools: "Tool calls off for Auto",
+      alias_stream: "Streaming off for Auto", tools: "No tool support", streaming: "No streaming support",
+      invalid_size: "Enter a positive whole number of tokens", not_serving: "Serving check pending",
+      cooling_down: "Cooling down", stale_health: "Health check expired", stale: "Health is stale",
+      stale_qualification: "Qualification expired", physical_unavailable: "Physical backend unavailable",
+      unreachable: "Unreachable", full: "At capacity", capability: "Missing capability",
+    };
+    const eligible = rows.filter(row => !row.reason).length;
+    const status = byId("auto-result");
+    const total = rows.filter(row => row.spec?.included).length;
+    const message = `${eligible} of ${total} pool route${total === 1 ? "" : "s"} available${autoStale ? " in the last snapshot" : " in this snapshot"}.`;
+    if (status.textContent !== message) status.textContent = message;
+    status.dataset.empty = String(eligible === 0);
+    const list = byId("auto-members");
+    const rank = row => !row.spec?.included ? 2 : row.reason ? 1 : 0;
+    const members = [];
+    for (const {name, spec, route, reason} of rows.sort((a,b) => rank(a) - rank(b) || a.name.localeCompare(b.name))) {
+      const item = element("article", undefined, "auto-member");
+      const info = element("div");
+      const link = draftButton(name, () => jumpRoute(name));
+      link.className = "text-action";
+      link.disabled = !route;
+      link.setAttribute("aria-label", "Inspect Auto route " + name);
+      info.append(link, element("small", configuredText(route?.model) || "Model unavailable"));
+      const limits = element("div");
+      const features = [spec?.streaming && "Streaming", spec?.tools && "Tools"].filter(Boolean);
+      limits.append(element("strong", number(spec?.context_limit) + " tokens"),
+        element("small", spec?.included ? ["Text", ...features].join(" · ") : "Outside pool"));
+      const capacity = element("div");
+      const bar = capacityBar(route);
+      if (spec?.included && bar) {
+        capacity.append(element("small", `${route.active} / ${route.limit} active`), bar);
+      }
+      const state = !reason ? "eligible" : reason === "full" ? "full" : "muted";
+      const verdict = !reason ? "Available" : namedEntry(reasons, reason) || "Unavailable";
+      item.append(info, limits, capacity, element("span", verdict, "badge " + state));
+      members.push(item);
+    }
+    list.replaceChildren(...members);
+  }
+  byId("auto-criteria").addEventListener("input", previewAuto);
+  function clearPreview() {
+    autoClient.value = autoSize.value = "";
+    autoStream.checked = autoTools.checked = false;
+  }
+  byId("auto-reset").addEventListener("click", () => {
+    clearPreview();
+    previewAuto();
+    autoClient.focus();
+  });
+  byId("auto-configure").addEventListener("click", () => {
+    if (activeView !== autoNav) selectView(autoNav.hash, false, false);
+    focusRouteElement(byId("auto-settings-heading"));
+  });
+
+  function autoReceipts(data, pool) {
+    const list = byId("auto-observations");
+    const open = new Set([...list.querySelectorAll("details[open]")].map(d => d.dataset.receipt));
+    const receipts = Object.entries(data.routes || {}).filter(([,route]) =>
+      route?.recent_request?.requested_alias === pool.name || route?.recent_request?.selected_alias === pool.name);
+    clear(list);
+    for (const [name, route] of receipts.sort((a,b) => a[1].recent_request.age_seconds - b[1].recent_request.age_seconds)) {
+      const request = route.recent_request;
+      const key = JSON.stringify([name, request.request_id]);
+      const row = element("article");
+      const details = renderRouteObservation(name, request, open.has(key));
+      details.dataset.receipt = key;
+      const header = element("div", undefined, "endpoint-heading");
+      header.append(element("strong", name), element("span", age(request.age_seconds), "section-note"));
+      if (request.request_id && data.realtime_telemetry?.events?.some(event => event.request_id === request.request_id)) {
+        const trace = draftButton("Trace request", () => openTrace(request.request_id));
+        trace.dataset.eventId = request.request_id;
+        details.append(trace);
+      }
+      row.append(header, details);
+      list.append(row);
+    }
+    if (!receipts.length) empty(list, "No retained Auto decisions in this snapshot.");
+  }
+
+  function renderAutoMode(data) {
+    const pool = data?.auto_selection;
+    const active = pool?.mode === "active";
+    const managed = autoSetup?.can_save === true;
+    const show = Boolean(pool || managed);
+    const shortcut = byId("overview-auto-link");
+    const changed = autoNav.hidden === show;
+    autoNav.hidden = shortcut.hidden = autoPanel.hidden = !show;
+    if (show && autoStart && !location.hash) {
+      autoStart = false;
+      selectView(autoNav.hash, true, false);
+    } else if (changed && (location.hash === autoNav.hash || activeView === autoNav)) {
+      syncNavigation();
+    }
+    byId("auto-pool").hidden = byId("auto-receipts").hidden = byId("auto-stats").hidden = !active;
+    const state = byId("auto-state");
+    const caption = byId("auto-caption");
+    const choices = byId("auto-preferences");
+    const overview = byId("overview-auto-summary");
+    const saved = byId("auto-saved-state");
+    const configurable = managed && !byId("first-endpoint-auto-form").hidden;
+    byId("auto-configure").hidden = !configurable;
+    byId("auto-refresh").hidden = !managedSetup;
+    byId("auto-add-endpoint").hidden = !managed || configurable;
+    byId("auto-readonly").hidden = managed;
+    saved.hidden = !managedSetup;
+    const savedContext = autoSetup?.auto?.context_limit;
+    const savedText = savedContext ? `Auto on · ${number(savedContext)} tokens` : "Auto off";
+    saved.dataset.pending = String(autoSetup?.pending_restart === true);
+    const note = !autoSetup ? "Saved configuration unavailable. Refresh settings to check again." :
+      !managed ? "This configuration is managed outside endpoint setup." :
+      autoSetup.pending_restart === true ? `Saved · ${savedText}. Restart required to apply changes.` :
+      autoSetup.pending_restart === false ? `Saved · ${savedText}. No restart pending.` :
+      `Saved · ${savedText}. Could not compare this file with the running Router.`;
+    if (saved.textContent !== note) saved.textContent = note;
+    if (!active) {
+      for (const id of ["auto-members", "auto-observations", "auto-stats", "auto-preferences", "auto-result"]) clear(byId(id));
+      clearPreview();
+      autoClient.replaceChildren(new Option("Any authorized client", ""));
+    }
+    state.textContent = autoStale ? "Last known" : active ? "Enabled" : pool?.mode === "manual" ? "Manual alias" : pool ? "Off" : "Unknown";
+    state.className = "badge " + (autoStale ? "stale" : active ? "serving" : "muted");
+    if (!show) {
+      for (const id of ["auto-identity", "auto-caption", "overview-auto-summary"]) clear(byId(id));
+      return;
+    }
+    if (!active) {
+      byId("auto-identity").textContent = pool?.mode === "manual" ? pool.name : "Automatic selection";
+      caption.textContent = !pool ? "Live status is unavailable." :
+        pool.mode === "manual" ? "This name belongs to a manually configured alias. Its explicit routes take precedence." :
+        configurable ? "Enable Auto below to let clients request a shared pool of local models." :
+        managed ? "Add a local text endpoint to make Auto available." : "No generated Auto alias is running.";
+      overview.textContent = autoSetup?.pending_restart ? "Saved changes need a restart." : caption.textContent;
+      return;
+    }
+    const grants = autoGrants(data, pool.name);
+    const clients = grants.map(grant => grant.client).sort();
+    if (JSON.stringify(clients) !== JSON.stringify([...autoClient.options].slice(1).map(o => o.value))) {
+      const previous = autoClient.value;
+      autoClient.replaceChildren(new Option("Any authorized client",""), ...clients.map(id => new Option(id,id)));
+      if (clients.includes(previous)) autoClient.value = previous;
+    }
+    const rows = projectedRoutes(data, pool, grants, false).filter(row => row.spec?.included);
+    const available = rows.filter(row => !row.reason).length;
+    const busy = rows.filter(row => row.reason === "full").length;
+    const enabled = value => value ? "on" : "off";
+    byId("auto-identity").textContent = pool.name;
+    caption.textContent = `Streaming ${enabled(pool.streaming)} · Tools ${enabled(pool.tools)} · Vela ${enabled(pool.preferences)}`;
+    byId("auto-stats").replaceChildren(
+      stat("Available", number(available), available ? "good" : ""),
+      stat("Busy", number(busy), busy ? "attention" : ""),
+      stat("Unavailable", number(rows.length - available - busy)),
+      stat("Context limit", number(pool.context_limit)),
+    );
+    overview.textContent = `${available} of ${rows.length} available · ${number(pool.context_limit)} tokens${autoSetup?.pending_restart ? " · Restart pending" : ""}`;
+    const labels = [["code","Programming"],["write","Writing"],["general","General assistance"]];
+    choices.textContent = pool.preferences ? "Vela preferences · " +
+      labels.map(([key, label]) => `${label} → ${pool.preferences[key] || "normal selection"}`).join(" · ") +
+      ". Vela sees only the latest ordinary user message, up to 8,192 bytes, when there are at least two compatible choices and no active lease." :
+      "Vela classification is off. No user message goes to Vela.";
+    previewAuto();
+    autoReceipts(data, pool);
+  }
+
   function renderSummary(data) {
     clear(summary);
+    renderTraffic(data);
     const hasRoutes = data.routes && typeof data.routes === "object" && !Array.isArray(data.routes);
     const routes = hasRoutes ? Object.values(data.routes) : [];
     const eligibility = routes.map(routeEligibility);
     const count = state => hasRoutes ? number(eligibility.filter(item => item === state).length) : "Unavailable";
+    const free = routes.reduce((sum, route) => sum + Math.max(0, freeSlots(route)), 0);
+    byId("overview-health").textContent = !hasRoutes ? "Route status unavailable."
+      : !routes.length ? "No routes configured. Connect an endpoint to start routing."
+      : !eligibility.includes("eligible") ? "No route currently reports free serving capacity. Check health and recent probes."
+      : number(free) + (free === 1 ? " free slot across " : " free slots across ") + count("eligible") + " eligible " +
+        (eligibility.filter(state => state === "eligible").length === 1 ? "route" : "routes") + " in this snapshot.";
     const group = (label, cards) => {
       const block = element("div", undefined, "summary-group");
       block.append(element("h3", label, "summary-label"));
@@ -379,13 +911,21 @@
         stat("Requests total", number(data.requests_total)),
         stat("Rejected total", number(data.rejects_total), data.rejects_total > 0 ? "attention" : ""),
         stat("Upstream errors", number(data.upstream_errors_total), data.upstream_errors_total > 0 ? "attention" : ""),
+        stat("Active leases", Array.isArray(data.leases) ? number(data.leases.length) : "Unavailable"),
       ]),
     );
+    const targets = ["all", "eligible", "full", "attention"];
+    if (hasRoutes) [...summary.querySelectorAll(".stat")].slice(0, targets.length).forEach((card, index) => {
+      const link = draftButton("↗", () => filterRoutesBy(targets[index]));
+      link.className = "metric-link";
+      link.setAttribute("aria-label", "Show routes · " + card.firstChild.textContent);
+      card.append(link);
+    });
     clear(routeSnapshot);
     if (!hasRoutes) return empty(routeSnapshot, "Route status unavailable.");
     const entries = Object.entries(data.routes);
     if (!entries.length) return empty(routeSnapshot, "No routes configured yet.");
-    const order = ["unavailable", "full", "unknown", "disabled", "eligible"];
+    const order = attentionOrder;
     entries.sort(([a, left], [b, right]) =>
       order.indexOf(routeEligibility(left)) - order.indexOf(routeEligibility(right)) || a.localeCompare(b));
     const list = element("ul", undefined, "overview-route-items");
@@ -393,7 +933,11 @@
       const state = routeEligibility(route);
       const row = element("li", undefined, "overview-route-item");
       const detail = element("div", undefined, "overview-route-name");
-      detail.append(element("strong", name), element("small", configuredText(route?.model) || "Model unavailable"));
+      const inspect = draftButton(name, () => jumpRoute(name));
+      inspect.className = "text-action";
+      detail.append(inspect, element("small", configuredText(route?.model) || "Model unavailable"));
+      const bar = capacityBar(route);
+      if (bar) detail.append(bar, element("small", route.active + " / " + route.limit + " active"));
       row.append(detail, element("span", eligibilityLabel(state), `badge ${state}`));
       list.append(row);
     }
@@ -472,8 +1016,10 @@
     const routes = hasRoutes ? Object.entries(data.routes) : [];
     const query = filter.value.trim().toLowerCase();
     const stateFilter = eligibilityFilter.value;
+    routesNode.dataset.layout = routeLayout.value;
     const visible = routes.filter(([name, route]) => route && matchesRoute(name, route, query)
-      && (stateFilter === "all" || routeEligibility(route) === stateFilter));
+      && (stateFilter === "all" || routeEligibility(route) === stateFilter ||
+        (stateFilter === "attention" && routeEligibility(route) !== "eligible")));
     resultCount.textContent = `Showing ${visible.length} of ${routes.length} routes`;
     if (!visible.length) {
       routesNode.append(element("p", routes.length ? "No routes match these filters." : "No routes were reported by the router.", "empty"));
@@ -481,9 +1027,19 @@
       return;
     }
     if (selectedRoute && !visible.some(([name]) => name === selectedRoute)) selectedRoute = null;
-    visible.sort(([left], [right]) => left.localeCompare(right));
+    const score = route => {
+      switch (routeOrder.value) {
+        case "capacity": return freeSlots(route);
+        case "traffic": return route.attempts_5m ?? -1;
+        case "latency": return route.last_probe?.latency_ms ?? -1;
+        case "attention": return -attentionOrder.indexOf(routeEligibility(route));
+        default: return 0;
+      }
+    };
+    visible.sort(([a, left], [b, right]) => score(right) - score(left) || a.localeCompare(b));
     for (const [name, route] of visible) {
       const card = element("article", undefined, "route-card");
+      card.dataset.state = routeEligibility(route);
       const heading = element("h3", name);
       const state = value(route.state);
       const safeState = /^[a-z0-9_-]+$/i.test(state) ? state.toLowerCase() : "unknown";
@@ -504,6 +1060,8 @@
         ["Last checked", age(route.last_checked_age_seconds)],
         ["Last qualified", age(route.last_qualified_age_seconds)],
       ]));
+      const meter = capacityBar(route);
+      if (meter) card.append(meter);
       const inspect = element("button", "Inspect route", "route-inspect");
       inspect.type = "button";
       inspect.dataset.routeName = name;
@@ -526,7 +1084,7 @@
     const previous = routeDetail.querySelector(".route-observation");
     const expanded = previous?.dataset.route === selectedRoute && previous.open;
     clear(routeDetail);
-    const route = selectedRoute && data.routes && data.routes[selectedRoute];
+    const route = selectedRoute && namedEntry(data.routes, selectedRoute);
     if (!route || typeof route !== "object") {
       selectedRoute = null;
       routeDetail.append(element("p", "Select a route to inspect its status, capacity, and recent probes.", "empty"));
@@ -566,6 +1124,22 @@
     if (route.last_failed_probe) probes.append(probeItem(selectedRoute, "Last failed probe", route.last_failed_probe));
     if (!probes.childElementCount) probes.append(element("p", "No probe diagnostics are available.", "empty"));
     routeDetail.append(probes);
+    const id = route.recent_request?.request_id;
+    if (id && data.realtime_telemetry?.events?.some(event => event.request_id === id)) {
+      routeDetail.append(draftButton("Trace last request", () => openTrace(id)));
+    }
+    const mapped = Object.entries(data.alias_catalog || {}).filter(([, entry]) => entry?.routes?.some(item => item.name === name));
+    if (mapped.length) {
+      routeDetail.append(element("h4", "Aliases on this route"));
+      const aliases = element("div", undefined, "draft-actions");
+      for (const [key] of mapped) aliases.append(draftButton(key, () => {
+        aliasFilter.value = key;
+        aliasState.value = aliasContext.value = "";
+        renderAliasCatalog(payload);
+        selectView("#alias-heading");
+      }));
+      routeDetail.append(aliases);
+    }
     routeDetail.append(renderBackendTelemetry(route.server_metrics));
     return heading;
   }
@@ -680,6 +1254,7 @@
 
   function renderAliasCatalog(data) {
     const catalog = data.alias_catalog;
+    byId("alias-count").textContent = "";
     if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) {
       empty(aliasNode, "This router did not provide an alias catalog.");
       return;
@@ -694,6 +1269,9 @@
         .map((entry) => [entry, routeMapping(data, entry.name)]);
       if (query && !name.toLowerCase().includes(query) && !mappings.some(([, mapping]) =>
         mapping.searchable.some((part) => part?.toLowerCase().includes(query)))) continue;
+      const ready = mappings.some(([member, mapping]) => member.enabled !== false && routeEligibility(mapping.route) === "eligible");
+      if ((aliasState.value && ready !== (aliasState.value === "ready")) ||
+          (aliasContext.value && !(Number.isFinite(alias.context_limit) && alias.context_limit >= aliasContext.valueAsNumber))) continue;
       const item = element("article", undefined, "item model-mapping");
       item.append(element("h3", name), definitionList([
         ["Router API", value(alias.endpoint)],
@@ -708,11 +1286,17 @@
         const header = element("div", undefined, "mapping-route-heading");
         header.append(element("strong", route.name), element("span", mode, "mapping-role"));
         row.append(header, element("p", `Priority ${number(route.priority)} · ${routeState}`, "route-meta"), backendFields(mapping.fields));
+        if (mapping.route) {
+          const inspect = draftButton("View route", () => jumpRoute(route.name));
+          inspect.setAttribute("aria-label", "View route " + route.name + " for " + name);
+          row.append(inspect);
+        }
         list.append(row);
       }
       item.append(list.childElementCount ? list : element("p", "No routes in this alias.", "empty"));
       aliasNode.append(item);
     }
+    byId("alias-count").textContent = "Showing " + aliasNode.childElementCount + " of " + entries.length + " aliases";
     if (!aliasNode.childElementCount) empty(aliasNode, entries.length ? "No aliases match your search." : "No static aliases are configured.");
   }
 
@@ -954,8 +1538,19 @@
     editor.append(element("p", "In Active mode, a rule miss goes to the configured judge, not the default. A failed decision never escalates or falls back. Shadow mode keeps the judge settings but never calls the judge.", "section-note"));
     const rows = element("div", undefined, "draft-rules");
     const rules = [];
-    const add = draftButton("Add rule", () => addRule());
-    editor.append(rows, add);
+    const add = draftButton("Add rule", () => {
+      if (!preset.value) return addRule();
+      const kind = preset.value;
+      const when = kind === "large" ? { min_input_bytes: 65536 }
+        : kind === "responses" ? { endpoints: ["responses"] } : { [kind]: true };
+      addRule({ id: uniqueId(kind), target: "", when }, true);
+    });
+    const ruleActions = element("div", undefined, "draft-actions");
+    const preset = element("select");
+    preset.setAttribute("aria-label", "Rule template");
+    options(preset, [["", "Blank rule"], ["tools", "Tool calls"], ["image", "Image input"], ["stream", "Streaming"], ["large", "Large request · 64 KiB+"], ["responses", "Responses endpoint"]]);
+    ruleActions.append(preset, add);
+    editor.append(rows, ruleActions);
 
     const useJudge = draftField(editor, "Configure local decision model", "input", { type: "checkbox" });
     useJudge.parentElement.classList.add("draft-checkbox");
@@ -1026,6 +1621,7 @@
         row.legend.textContent = `Rule ${index + 1}`;
         row.up.disabled = index === 0;
         row.down.disabled = index === rules.length - 1;
+        row.duplicate.disabled = rules.length >= 128;
       });
       add.disabled = rules.length >= 128;
     }
@@ -1041,7 +1637,14 @@
       (delta < 0 ? row.down : row.up).focus();
       invalidateEdit();
     }
-    function addRule(initial = null) {
+    function uniqueId(base) {
+      const ids = new Set(rules.map(row => row.id.value));
+      let next = base;
+      for (let i = 2; ids.has(next); i++) next = base.slice(0, 59) + "-" + i;
+      return next;
+    }
+    function addRule(initial = null, interactive = false) {
+      if (rules.length >= 128) return;
       const node = element("fieldset", undefined, "draft-rule");
       const legend = element("legend");
       const grid = element("div", undefined, "draft-grid");
@@ -1066,8 +1669,15 @@
       if (initial) {
         id.value = initial.id;
         target.value = initial.target;
-        classes.value = initial.when.credential_classes.join("\n");
-        endpoint.value = initial.when.endpoints[0] || "";
+        classes.value = (initial.when.credential_classes || []).join("\n");
+        endpoint.value = initial.when.endpoints?.[0] || "";
+        const text = initial.when.user_text;
+        if (text) {
+          textMode.value = text.keywords ? "keywords" : "regex";
+          matchText.value = text.keywords ? text.keywords.join("\n") : text.regex;
+          sensitive.checked = Boolean(text.case_sensitive);
+          syncText();
+        }
         for (const [key, control] of flags) if (initial.when[key] != null) control.value = String(initial.when[key]);
         if (initial.when.min_input_bytes != null) low.value = String(initial.when.min_input_bytes);
         if (initial.when.max_input_bytes != null) high.value = String(initial.when.max_input_bytes);
@@ -1097,12 +1707,17 @@
         add.focus();
         invalidateEdit();
       });
-      controls.append(row.up, row.down, row.remove);
+      row.duplicate = draftButton("Duplicate rule", () => {
+        const copy = row.toPolicy();
+        copy.id = uniqueId((copy.id || "rule").slice(0, 59) + "-copy");
+        addRule(copy, true);
+      });
+      controls.append(row.up, row.down, row.duplicate, row.remove);
       node.append(controls);
       rules.push(row);
       rows.append(node);
       syncRows();
-      if (!initial) { id.focus(); invalidateEdit(); }
+      if (!initial || interactive) { id.focus(); invalidateEdit(); }
     }
 
     function readPolicy() {
@@ -1279,7 +1894,7 @@
         if (!current()) return;
         if (response.status === 401) {
           closeRoutingDraft();
-          window.location.replace("/dashboard");
+          returnToSignIn();
           return;
         }
         const result = await response.json();
@@ -1652,7 +2267,7 @@
         method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
-      if (response.status === 401) window.location.replace("/dashboard");
+      if (response.status === 401) returnToSignIn();
       if (!response.ok) throw Error();
       return response.json();
     }
@@ -1880,19 +2495,25 @@
   function renderProbes(data) {
     clear(probesNode);
     const list = element("div", undefined, "list");
-    const routes = data.routes && typeof data.routes === "object" ? Object.entries(data.routes).sort(([a], [b]) => a.localeCompare(b)) : [];
-    let count = 0;
-    for (const [name, route] of routes) {
-      if (route.last_probe) {
-        list.append(probeItem(name, "Latest", route.last_probe));
-        count += 1;
-      }
-      if (route.last_failed_probe) {
-        list.append(probeItem(name, "Last failed", route.last_failed_probe));
-        count += 1;
-      }
+    const query = probeFilter.value.trim().toLowerCase();
+    const available = [];
+    for (const [name, route] of Object.entries(data.routes || {})) {
+      if (route?.last_probe) available.push({ name, kind: "latest", probe: route.last_probe });
+      if (route?.last_failed_probe) available.push({ name, kind: "failed", probe: route.last_failed_probe });
     }
-    if (!count) list.append(element("p", "No probe diagnostics are available yet.", "empty"));
+    const matches = available.filter(({ name, kind, probe }) =>
+      (!probeKind.value || probeKind.value === kind) &&
+      [name, probe.outcome, probe.stage, probe.http_status].join(" ").toLowerCase().includes(query));
+    const score = probe => probeOrder.value === "latency" ? -(probe.latency_ms ?? -1)
+      : probeOrder.value === "age" ? (probe.age_seconds ?? Infinity) : 0;
+    matches.sort((a, b) => score(a.probe) - score(b.probe) || a.name.localeCompare(b.name));
+    for (const { name, kind, probe } of matches) {
+      const item = probeItem(name, kind === "latest" ? "Latest" : "Last failed", probe);
+      item.dataset.kind = kind;
+      item.append(draftButton("View route", () => jumpRoute(name)));
+      list.append(item);
+    }
+    if (!matches.length) empty(list, available.length ? "No probes match these filters." : "No probe diagnostics are available yet.");
     probesNode.append(list);
   }
 
@@ -1920,7 +2541,17 @@
   }
 
   function render(data) {
+    // A poll replaces status cards. Keep keyboard users on the same action,
+    // including when a route changes position or a new event arrives.
+    const focused = document.activeElement;
+    const host = focused?.closest("#summary, #traffic, #overview-route-list, #routes, #route-detail-content, #request-trace, #realtime-telemetry, #alias-catalog, #probes, #auto-members, #auto-observations");
+    const action = host && focused.closest("button, summary");
+    const key = node => [node.dataset.routeName, node.dataset.eventId, node.getAttribute("aria-label"),
+      node.closest("article")?.querySelector("strong,h3")?.textContent, node.textContent].join("\n");
+    const focusKey = action && key(action);
+    autoStale = false;
     renderSummary(data); renderTelemetry(data);
+    renderAutoMode(data);
     renderRoutes(data);
     renderRouteDetail(data);
     renderProbes(data);
@@ -1932,6 +2563,10 @@
     renderRoutingPolicies(data);
     renderReload(data);
     renderAliasCatalog(data);
+    if (action && document.activeElement === document.body) {
+      const match = [...host.querySelectorAll("button, summary")].find(node => key(node) === focusKey);
+      (match ?? byId(activeView.hash.slice(1))).focus({ preventScroll: true });
+    }
   }
 
   function signOut(message) {
@@ -1972,7 +2607,7 @@
       });
       if (ownGeneration !== generation || (!sessionMode && !bearerKey)) return;
       if (sessionMode && response.status === 401) {
-        window.location.replace("/dashboard");
+        returnToSignIn();
         return;
       }
       if (response.status === 401 || response.status === 403) {
@@ -1989,13 +2624,15 @@
       refreshButton.textContent = "Refresh";
       setConnection("Connected", "serving");
       lastUpdated.textContent = `Updated ${new Date().toLocaleTimeString()}`;
-      if (!background || notice.classList.contains("error")) setNotice("Current status loaded. Refresh is read-only.");
+      if (!background || notice.classList.contains("error")) setNotice("Current status loaded. Refresh is read-only.", "loaded");
       return data;
     } catch (error) {
       if (error.name === "AbortError" || ownGeneration !== generation || (!sessionMode && !bearerKey)) return;
       if (sessionMode) {
         // A temporary status failure doesn't invalidate the account session.
+        autoStale = true;
         renderSetupAutoHealth?.(true);
+        renderAutoMode(payload);
         setActions(true);
         refreshButton.textContent = "Retry";
         setConnection("Status unavailable", "muted");
@@ -2050,16 +2687,189 @@
     const laneDraft = { local: "1", openai: "4" };
     const openai = () => provider.value === "openai";
     let savedAuto = null, savedVela = null;
-    const autoDraft = () => JSON.stringify([autoEnabled.checked, autoEnabled.checked ? autoContext.value : null]);
+    const endpointFilter = byId("endpoint-filter");
+    const clientModel = byId("client-model");
+    const clientCommand = byId("client-command");
+    byId("jump-endpoint").addEventListener("click", () => {
+      form.scrollIntoView({block: "start"});
+      (editing ? url : provider).focus({preventScroll: true});
+    });
+
+    function filterSavedEndpoints() {
+      const term = endpointFilter.value.toLowerCase().trim();
+      const rows = [...list.querySelectorAll(".endpoint-row")];
+      for (const row of rows) row.hidden = !row.firstChild.textContent.toLowerCase().includes(term);
+      byId("endpoint-empty").hidden = !rows.length || rows.some(row => !row.hidden);
+    }
+    endpointFilter.addEventListener("input", filterSavedEndpoints);
+
+    function example() {
+      const base = clientUrl.textContent;
+      const model = clientModel.value;
+      byId("client-copy-status").textContent = "";
+      clientCommand.textContent = "";
+      // Only generate shell text from local-client addresses and valid aliases.
+      if (!/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(base) || !/^[a-z0-9][a-z0-9_-]{0,57}$/.test(model)) return;
+      const auth = ' -H "Authorization: Bearer $ROUTER_API_KEY"';
+      const body = JSON.stringify({ model, messages: [{role: "user", content: "Hello"}], max_tokens: 32 });
+      clientCommand.textContent = "curl " + base + "/models" + auth + "\n\ncurl " + base + "/chat/completions" +
+        auth + " \\\n  -H 'Content-Type: application/json' \\\n  -d '" + body + "'";
+    }
+    clientModel.addEventListener("change", example);
+    byId("copy-client").addEventListener("click", async () => {
+      if (!clientCommand.textContent) return;
+      try {
+        await navigator.clipboard.writeText(clientCommand.textContent);
+        byId("client-copy-status").textContent = "Copied";
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(clientCommand);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        byId("client-copy-status").textContent = "Example selected. Use your device’s Copy command.";
+      }
+    });
+
+    let autoChoices = [];
+    const exclusionList = () => autoChoices.filter(row => row.local && !row.checkbox.checked)
+      .map(row => row.endpoint.alias).sort();
+    const autoDraft = () => JSON.stringify(autoEnabled.checked
+      ? [true, autoContext.value, exclusionList()] : [false]);
+    function makePoolChoices(result) {
+      const container = byId("auto-candidates");
+      clear(container);
+      autoChoices = result.endpoints.map(endpoint => {
+        const local = endpoint.provider === "local";
+        const row = element("label", undefined, "auto-choice-row");
+        const checkbox = element("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = local && !result.auto?.excluded?.includes(endpoint.alias);
+        checkbox.disabled = !local;
+        checkbox.setAttribute("aria-label", "Include " + endpoint.alias + " in Auto");
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked && !autoContext.value) autoContext.value = poolLimits().suggested;
+          showImpact();
+        });
+        const info = element("span");
+        const details = [number(endpoint.context_limit) + " tokens", endpoint.streaming && "Streaming", endpoint.tools && "Tools"];
+        info.append(element("strong", endpoint.alias), element("small", details.filter(Boolean).join(" · ")));
+        const status = element("span");
+        row.append(checkbox, info, status);
+        container.append(row);
+        return {endpoint, local, checkbox, status};
+      });
+    }
+    function poolLimits() {
+      const counts = autoChoices.filter(row => row.checkbox.checked).map(row => row.endpoint.context_limit);
+      const suggested = counts.length ? Math.min(32768, ...counts) : null;
+      return {suggested, maximum: counts.length ? Math.max(...counts) : null};
+    }
+    byId("auto-include-all").addEventListener("click", () => {
+      for (const row of autoChoices) row.checkbox.checked = row.local;
+      if (!autoContext.value) autoContext.value = poolLimits().suggested;
+      showImpact();
+      autoChoices.find(row => row.local)?.checkbox.focus();
+    });
     const velaDraft = () => JSON.stringify(velaEnabled.checked
       ? [true, velaPort.value, ...Object.values(velaTargets).map(select => select.value)] : [false]);
     const autoDirty = () => savedAuto !== null && autoDraft() !== savedAuto;
     const velaDirty = () => savedVela !== null && velaDraft() !== savedVela;
     const discardDrafts = (auto = true, vela = true) => !(auto && autoDirty() || vela && velaDirty())
       || window.confirm("Discard unsaved automatic routing or Vela settings?");
+    confirmLeaving = () => discardDrafts();
     window.addEventListener("beforeunload", event => {
-      if (autoDirty() || velaDirty()) { event.preventDefault(); event.returnValue = ""; }
+      if (!sessionEnded && (autoDirty() || velaDirty())) { event.preventDefault(); event.returnValue = ""; }
     });
+
+    function showImpact() {
+      const changed = autoDirty();
+      byId("auto-dirty").hidden = !changed;
+      byId("auto-revert").disabled = !changed;
+      byId("vela-dirty").hidden = !velaDirty();
+      byId("vela-revert").disabled = !velaDirty();
+      if (!snapshot?.auto || autoForm.hidden) return;
+      const local = autoChoices.filter(row => row.local);
+      const {suggested, maximum} = poolLimits();
+      byId("auto-suggested").textContent = "Use suggested · " + number(suggested);
+      byId("auto-suggested").hidden = !suggested;
+      byId("auto-max").textContent = "Largest context · " + number(maximum);
+      byId("auto-max").hidden = maximum === suggested;
+      byId("auto-include-all").hidden = !exclusionList().length;
+      byId("auto-choice").hidden = !autoEnabled.checked;
+      const limit = autoContext.valueAsNumber;
+      const enabled = autoEnabled.checked;
+      const valid = Number.isSafeInteger(limit) && limit >= 256 && limit <= 2000000;
+      const eligible = local.filter(row => enabled && valid && row.checkbox.checked && row.endpoint.context_limit >= limit)
+        .map(row => row.endpoint);
+      const streaming = eligible.length > 0 && eligible.every(e => e.streaming);
+      const tools = eligible.filter(e => e.tools).length;
+      const loses = Object.keys(velaTargets).map(key => snapshot.auto.vela?.[key])
+        .filter(alias => alias && !eligible.some(e => e.alias === alias));
+      const collision = snapshot.endpoints.some(e => e.alias === "auto");
+      const problem = !enabled ? "" :
+        collision ? "The alias auto is already used by a saved endpoint." :
+        !maximum ? "Include at least one local endpoint to keep Auto on." :
+        !valid ? "Enter a whole number from 256 to 2,000,000 tokens." :
+        !eligible.length ? "No local endpoint fits. Lower the context limit or add a larger endpoint." :
+        loses.length ? `Change the saved Vela preferences for ${[...new Set(loses)].join(", ")} before excluding those endpoints.` : "";
+      byId("auto-save").disabled = Boolean(problem);
+      const effect = byId("auto-effect");
+      const caption = problem || (!enabled ? "Clients will use individual aliases." +
+        (snapshot.auto.vela ? " Turning off Auto also clears the saved Vela preference." : "") :
+        `${eligible.length} of ${local.length} local endpoint${local.length === 1 ? "" : "s"} · Streaming ${streaming ? "on" : "off"} · ` +
+        (tools ? `Tools on ${tools} of ${eligible.length}` : "Tools off"));
+      effect.textContent = (changed ? "After restart · " : "Saved pool · ") + caption;
+      effect.dataset.invalid = String(Boolean(problem));
+      for (const {endpoint, local, checkbox, status} of autoChoices) {
+        const included = eligible.includes(endpoint);
+        status.textContent = !local ? "Cloud" : !checkbox.checked ? "Direct only" :
+          !valid ? "Check context" : included ? "Included" : "Context too small";
+        status.className = "badge " + (included ? "eligible" : "muted");
+      }
+    }
+
+    function restoreAuto() {
+      if (!snapshot?.auto) return;
+      autoEnabled.checked = snapshot.auto.context_limit !== null;
+      makePoolChoices(snapshot);
+      autoContext.value = snapshot.auto.context_limit ?? snapshot.auto.suggested_context ?? "";
+      syncControls();
+      autoEnabled.focus();
+    }
+
+    function restoreVela() {
+      const vela = snapshot?.auto?.vela;
+      velaEnabled.checked = Boolean(vela);
+      velaPort.value = vela?.port ?? 8080;
+      for (const [key, field] of Object.entries(velaTargets)) field.value = vela?.[key] ?? "";
+      velaResult.textContent = "";
+      syncControls();
+      velaEnabled.focus();
+    }
+    byId("auto-revert").addEventListener("click", restoreAuto);
+    byId("vela-revert").addEventListener("click", restoreVela);
+    for (const id of ["auto-suggested", "auto-max"]) byId(id).addEventListener("click", () => {
+      if (!snapshot?.auto || autoFields.disabled) return;
+      autoEnabled.checked = true;
+      const limits = poolLimits();
+      autoContext.value = id === "auto-max" ? limits.maximum : limits.suggested;
+      syncControls();
+      autoContext.focus();
+    });
+    autoContext.addEventListener("input", showImpact);
+    velaForm.addEventListener("input", () => {
+      velaResult.textContent = "";
+      showImpact();
+    });
+    function countText() {
+      const size = new TextEncoder().encode(velaText.value).length;
+      byId("vela-limit").textContent = number(size) + " of 8,192 bytes. Only this sample goes to local Vela when you run the test.";
+      velaText.setCustomValidity(size > 8192 ? "Use up to 8,192 bytes of test text." :
+        size && !velaText.value.trim() ? "Enter some test text." : "");
+      velaResult.textContent = "";
+    }
+    velaText.addEventListener("input", countText);
 
     function syncControls() {
       fields.disabled = !snapshot?.can_save || needsReview || phase === "write" || phase === "read";
@@ -2067,6 +2877,8 @@
       provider.disabled = editing !== null || phase === "discover" || phase === "probe";
       alias.readOnly = editing !== null;
       cancelEdit.hidden = editing === null;
+      byId("jump-endpoint").disabled = fields.disabled || phase !== null;
+      byId("jump-endpoint").textContent = editing ? "Back to edit" : "Add endpoint";
       cancelEdit.disabled = phase !== null;
       submit.textContent = editing ? "Save endpoint changes" : "Save endpoint";
       model.disabled = modelFields.hidden || phase === "probe";
@@ -2074,12 +2886,14 @@
       billedCheck.disabled = phase !== null || !openai() || !model.value;
       probe.disabled = phase !== null || !model.value;
       refresh.disabled = phase !== null;
-      autoFields.disabled = !snapshot?.auto?.suggested_context || needsReview || phase !== null;
+      byId("auto-refresh").disabled = phase !== null;
+      autoFields.disabled = !snapshot?.can_save || !snapshot?.auto || !autoChoices.some(row => row.local) || needsReview || phase !== null;
       autoContext.disabled = !autoEnabled.checked;
       velaFields.disabled = !snapshot?.can_save || needsReview || phase !== null;
       velaSave.disabled = !snapshot?.auto?.context_limit;
       velaCheck.disabled = velaText.disabled = !snapshot?.can_save || phase !== null;
       for (const target of Object.values(velaTargets)) target.disabled = !velaEnabled.checked;
+      showImpact();
       firstAutoWrap.hidden = Boolean(editing) || openai() || snapshot?.endpoints.some(endpoint => endpoint.provider === "local");
       for (const remove of list.querySelectorAll("button")) remove.disabled = !snapshot?.can_save || needsReview || phase !== null;
       const step = phase === "write" ? "save" : modelFields.hidden ? "connect" : model.value ? "save" : "model";
@@ -2176,10 +2990,16 @@
       url.focus();
     }
 
+    async function setupRequest(url, init) {
+      const response = await fetch(url, init);
+      if (response.status === 401) returnToSignIn();
+      return response;
+    }
+
     function request(method, body, suffix = "") {
       const headers = { "Content-Type": "application/json" };
       if (method === "PUT") headers["If-Match"] = `"${editing.revision}"`;
-      return fetch(path + suffix, { ...options, method, headers, body: JSON.stringify(body),
+      return setupRequest(path + suffix, { ...options, method, headers, body: JSON.stringify(body),
         signal: AbortSignal.timeout(body.probe ? 135000 : suffix === "" && method !== "DELETE" ? 60000 : 20000) });
     }
     function renderAutoHealth() {
@@ -2189,10 +3009,14 @@
         ? `${autoHealthStale ? "Last known capacity" : "Latest capacity"}: ${live.available} available, ${live.busy} busy, ${live.unavailable} unavailable. Streaming ${live.streaming ? "enabled" : "off"}.`
         : "Current auto capacity is unavailable.";
       if (autoHealth.textContent !== text) autoHealth.textContent = text;
+      if (!snapshot && autoSetup) {
+        autoSetup = null;
+        renderAutoMode(payload);
+      }
     }
 
     async function readConfig() {
-      const response = await fetch(path, { ...options, signal: AbortSignal.timeout(10000) });
+      const response = await setupRequest(path, { ...options, signal: AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error("Endpoint list unavailable");
       const result = await response.json();
       if (typeof result.can_save !== "boolean" || !Array.isArray(result.endpoints)) throw new Error("Invalid endpoint list");
@@ -2201,16 +3025,25 @@
       client.hidden = !result.can_save || result.pending_restart !== false || !result.endpoints.length
         || typeof result.client_base_url !== "string";
       clientUrl.textContent = client.hidden ? "" : result.client_base_url;
+      const selectedModel = clientModel.value;
+      const activeAliases = client.hidden ? [] : result.endpoints.map(endpoint => endpoint.alias);
+      if (!client.hidden && result.auto?.context_limit) activeAliases.unshift("auto");
+      clientModel.replaceChildren(...activeAliases.map(name => new Option(name, name)));
+      if (activeAliases.includes(selectedModel)) clientModel.value = selectedModel;
+      example();
+      byId("client-example").hidden = !clientCommand.textContent;
       // First-time users choose auto in the add-endpoint form. A separate
       // disabled routing form before the URL was hiding that first step.
-      autoForm.hidden = !result.can_save || !(result.auto?.suggested_context || result.auto?.context_limit);
+      makePoolChoices(result);
+      autoForm.hidden = !result.can_save || !result.auto || !autoChoices.some(row => row.local);
       if (result.auto) {
         autoEnabled.checked = result.auto.context_limit !== null;
         autoContext.value = result.auto.context_limit ?? result.auto.suggested_context ?? "";
         autoStatus.textContent = result.pending_restart
           ? "Restart Router to apply saved changes. Check Routes for current readiness."
           : result.auto.context_limit ? ""
-            : result.auto.suggested_context ? "Enable auto to route between eligible local endpoints." : "Add a local endpoint to enable auto.";
+            : result.auto.suggested_context ? "Enable auto to route between eligible local endpoints." :
+              autoChoices.some(row => row.local) ? "Enable auto and choose at least one local endpoint." : "Add a local endpoint to enable auto.";
       }
       renderAutoHealth();
       velaPanel.hidden = autoForm.hidden;
@@ -2262,6 +3095,7 @@
         if (endpoint.provider === "local" && result.auto?.revision) {
           const edit = element("button", `Edit ${endpoint.alias}`);
           edit.type = "button";
+          edit.className = "edit-endpoint";
           edit.addEventListener("click", () => beginEdit(endpoint, result.auto.revision));
           actions.append(edit);
         }
@@ -2270,7 +3104,13 @@
         list.append(row);
       }
       if (result.can_save && !result.endpoints.length) list.append(element("p", "No saved endpoints yet.", "empty"));
+      byId("jump-endpoint").hidden = !result.can_save || !result.endpoints.length;
+      byId("endpoint-filter-wrap").hidden = result.endpoints.length < 2;
+      if (result.endpoints.length < 2) endpointFilter.value = "";
+      filterSavedEndpoints();
       savedAuto = autoDraft(); savedVela = velaDraft();
+      autoSetup = result;
+      renderAutoMode(payload);
       return result;
     }
 
@@ -2435,14 +3275,17 @@
     autoEnabled.addEventListener("change", syncControls);
     autoForm.addEventListener("submit", async event => {
       event.preventDefault();
-      if (autoFields.disabled || !snapshot?.auto || !autoForm.reportValidity()) return;
+      if (autoFields.disabled || byId("auto-save").disabled || !snapshot?.auto || !autoForm.reportValidity()) return;
       if (!discardDrafts(false, true)) return;
+      if (!autoEnabled.checked && snapshot.auto.vela &&
+          !window.confirm("Disable Auto and clear its saved Vela preferences?")) return;
       const settings = { enabled: autoEnabled.checked, revision: snapshot.auto.revision,
         context_limit: autoEnabled.checked ? Number(autoContext.value) : null };
+      if (autoEnabled.checked) settings.excluded = exclusionList();
       phase = "write"; syncControls();
       autoStatus.textContent = "Saving auto settings…";
       try {
-        const response = await fetch("/dashboard/setup/auto", { ...options, method: "POST",
+        const response = await setupRequest("/dashboard/setup/auto", { ...options, method: "POST",
           headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
           signal: AbortSignal.timeout(10000) });
         if (!response.ok) {
@@ -2475,7 +3318,7 @@
       phase = "write"; syncControls();
       velaStatus.textContent = "Saving Vela settings…";
       try {
-        const response = await fetch("/dashboard/setup/vela", { ...options, method: "POST",
+        const response = await setupRequest("/dashboard/setup/vela", { ...options, method: "POST",
           headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(10000),
           body: JSON.stringify({ settings, share_last_message: velaEnabled.checked, revision: snapshot.auto.revision }),
         });
@@ -2497,7 +3340,7 @@
       phase = "preview"; syncControls();
       velaResult.textContent = "Checking local Vela…";
       try {
-        const response = await fetch("/dashboard/setup/vela/preview", { ...options, method: "POST",
+        const response = await setupRequest("/dashboard/setup/vela/preview", { ...options, method: "POST",
           headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(4000),
           body: JSON.stringify({ port: velaPort.valueAsNumber, text: velaText.value }),
         });
@@ -2517,6 +3360,7 @@
     discover.addEventListener("click", () => void runDiscovery(false));
     probe.addEventListener("click", () => void runDiscovery(true));
     refresh.addEventListener("click", () => void reloadEndpoints());
+    byId("auto-refresh").addEventListener("click", () => void reloadEndpoints());
     panel.hidden = false;
     navigation.find(link => link.hash === "#first-endpoint-heading").hidden = false;
     byId("overview-endpoint-link").hidden = false;
@@ -2550,16 +3394,17 @@
       signOut();
       return;
     }
+    if (!confirmLeaving()) return;
     signoutButton.disabled = true;
     try {
       const response = await fetch("/dashboard/logout", {
         method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
       });
       if (response.status !== 204) throw new Error("Sign-out failed");
-      window.location.replace("/dashboard");
+      returnToSignIn();
     } catch {
       signoutButton.disabled = false;
-      byId("notice").textContent = "Could not sign out. Try again.";
+      setNotice("Could not sign out. Try again.", "error");
     }
   });
   filter.addEventListener("input", () => {
@@ -2576,7 +3421,39 @@
   });
   downloadButton.addEventListener("click", downloadDiagnostics);
   aliasFilter.addEventListener("input", () => { if (payload) renderAliasCatalog(payload); });
-  telemetryFilter.addEventListener("input", () => { if (payload) renderTelemetry(payload); });
+  function redrawEvents() {
+    eventPage = 0;
+    if (payload) renderTelemetry(payload);
+  }
+  telemetryFilter.addEventListener("input", redrawEvents);
+  for (const control of [telemetryStage, telemetryWindow, telemetryOrder]) control.addEventListener("change", redrawEvents);
+  byId("reset-telemetry").addEventListener("click", () => {
+    telemetryFilter.value = telemetryWindow.value = telemetryStage.value = "";
+    telemetryOrder.value = "latest";
+    traceId = null;
+    redrawEvents();
+    telemetryFilter.focus();
+  });
+  byId("reset-routes").addEventListener("click", () => {
+    filter.value = "";
+    eligibilityFilter.value = "all";
+    if (payload) { renderRoutes(payload); renderRouteDetail(payload); }
+    filter.focus();
+  });
+  byId("reset-aliases").addEventListener("click", () => {
+    aliasFilter.value = aliasState.value = aliasContext.value = "";
+    if (payload) renderAliasCatalog(payload);
+    aliasFilter.focus();
+  });
+  for (const control of [routeLayout, routeOrder]) control.addEventListener("change", () => { if (payload) renderRoutes(payload); });
+  for (const control of [aliasState, aliasContext]) control.addEventListener("input", () => { if (payload) renderAliasCatalog(payload); });
+  for (const control of [probeFilter, probeOrder, probeKind]) control.addEventListener("input", () => { if (payload) renderProbes(payload); });
+  const periods = document.querySelectorAll("[data-traffic]");
+  for (const button of periods) button.addEventListener("click", () => {
+    trafficPeriod = button.dataset.traffic;
+    for (const item of periods) item.setAttribute("aria-pressed", String(item === button));
+    if (payload) renderTraffic(payload);
+  });
   routingFilter.addEventListener("input", () => { if (payload) renderRoutingPolicies(payload); });
   newDraft.addEventListener("click", () => openRoutingDraft("", newDraft));
   clearData();
@@ -2584,13 +3461,17 @@
   byId("connect-button").disabled = false;
   window.addEventListener("pagehide", () => signOut());
   window.addEventListener("hashchange", () => syncNavigation(true));
-  syncNavigation();
+  scheduleRefresh();
+  const start = navigation.find(link => link.dataset.view === display.start && !link.hidden);
+  if (!location.hash && start && display.start !== "overview") selectView(start.hash, true, false);
+  else syncNavigation();
   if (sessionMode) {
     byId("access-heading").textContent = "Operator session";
     byId("access-heading").nextElementSibling.textContent = "Signed in to the local operator console.";
     signoutButton.disabled = false;
     if (document.body.hasAttribute("data-first-endpoint")) renderSetupAutoHealth = setupFirstEndpoint();
-    void loadStatus(); window.setInterval(() => { if (!document.hidden) void loadStatus(true); }, 5000);
+    document.querySelector(".masthead").append(document.querySelector(".access-panel"));
+    void loadStatus();
     window.addEventListener("pageshow", (event) => {
       if (event.persisted) window.location.reload();
     });

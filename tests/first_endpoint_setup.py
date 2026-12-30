@@ -790,6 +790,108 @@ def run_auto_pool(binary, parent):
         print("PASS: auto pools verified streaming/tool routes and fails over and recovers without a restart")
 
 
+def run_pool_choices(binary, parent, browser=False):
+    """Round-trip saved pool membership without changing direct model grants."""
+    state = parent / "pool-choices"
+    port = unused_port()
+    config = state / "config.yaml"
+    account = {"username": "pool-owner", "password": "fixture-only-pool-passphrase"}
+    auto_path = "/dashboard/setup/auto"
+
+    def auto(*args, valid=True):
+        result = subprocess.run([binary, "setup", "auto", state, *args],
+                                capture_output=True, timeout=10)
+        assert (result.returncode == 0) == valid, (args, result.stderr)
+        return result.stdout
+
+    def inspect():
+        before = config.read_bytes()
+        raw = auto("--show")
+        assert config.read_bytes() == before
+        assert key.encode() not in raw and b"127.0.0.1" not in raw and b"key_file" not in raw
+        result = json.loads(raw)
+        assert [e["alias"] for e in result["endpoints"]] == ["local-1", "local-2"]
+        return result["auto"]
+
+    def ui(phase):
+        driver = Path(__file__).resolve().with_name("dashboard_workspace_layout.mjs")
+        env = os.environ | {"HOME": str(parent), "SOULSTEADS_LAYOUT_MODE": "focused"}
+        subprocess.run(["node", driver, ORIGIN, phase], cwd=parent, env=env,
+                       input=json.dumps(account), text=True, check=True, timeout=60)
+
+    with auto_backend("pool-one") as first, auto_backend("pool-two") as second:
+        urls = [f"http://127.0.0.1:{s.server_port}" for s in (first, second)]
+        subprocess.run([binary, "setup", "auto", *urls, "--directory", state, "--port", str(port),
+                        "--stream", "--tools", "--lanes", "3"],
+                       check=True, capture_output=True, timeout=25)
+        key = (state / "client.key").read_text().strip()
+        initial = inspect()
+        assert initial["candidates"] == ["local-1", "local-2"] and not initial["excluded"]
+        before = config.read_bytes()
+        for args in (("--exclude", "local-3"), ("--exclude", "local-1,local-2"),
+                     ("--exclude", "local-1,local-1"), ("--exclude", "local-1", "--include-all"),
+                     ("--exclude", "local-1", "--disable"), ("--show", "--include-all")):
+            auto(*args, valid=False)
+            assert config.read_bytes() == before
+        auto("--exclude", "local-1")
+        auto("--context", "4096")
+        assert inspect()["excluded"] == ["local-1"]
+        auto("--disable")
+        assert inspect()["context_limit"] is None and inspect()["excluded"] == ["local-1"]
+        auto()
+        assert inspect()["candidates"] == ["local-2"]
+        auto("--include-all")
+        assert not inspect()["excluded"]
+        auto("--exclude", "local-1")
+        saved = inspect()
+        assert saved["excluded"] == ["local-1"] and saved["candidates"] == ["local-2"]
+        assert json.loads(config.read_bytes())["credentials"][0]["max_in_flight"] == 3
+
+        def chat(model, target):
+            prompt = f"fixture-client-{model}-{target.server_port}"
+            for _ in range(50):
+                status, _, body = request(port, "/v1/chat/completions", "POST", {
+                    "model": model, "max_tokens": 16, "messages": [{"role": "user", "content": prompt}],
+                }, {"Authorization": f"Bearer {key}"})
+                if status == 200:
+                    break
+                assert status in (429, 503), body
+                time.sleep(0.1)
+            assert status == 200 and prompt in target.attempts, body
+            assert prompt not in (second if target is first else first).attempts
+
+        with start(binary, state):
+            code = (state / "dashboard" / "setup-code").read_text().strip()
+            status, headers, _ = manage("/dashboard/setup", account | {"code": code})
+            assert status == 204
+            cookie = headers["Set-Cookie"].split(";", 1)[0]
+            settings = {"enabled": True, "context_limit": 4096, "excluded": ["local-2"],
+                        "revision": saved["revision"]}
+            for names in (["absent"], ["local-1", "local-2"], ["local-2", "local-2"]):
+                assert manage(auto_path, settings | {"excluded": names}, cookie)[0] == 400
+            assert saved == inspect()
+            chat("auto", second)
+            chat("local-1", first)
+            if browser:
+                ui("pool-edit")
+            else:
+                assert manage(auto_path, settings, cookie)[0] == 204
+            changed = inspect()
+            assert changed["context_limit"] == 4096
+            assert changed["excluded"] == ["local-2"] and changed["candidates"] == ["local-1"]
+            assert manage(auto_path, settings | {"excluded": []}, cookie)[0] == 409
+            assert changed == inspect()
+            assert sorted(catalog(key, port)) == ["auto", "local-1", "local-2"]
+        with start(binary, state):
+            chat("auto", first)
+            chat("local-2", second)
+            if browser:
+                ui("pool-active")
+        auto("--include-all")
+        assert inspect()["candidates"] == ["local-1", "local-2"]
+    print("PASS: Auto pool choices survive CLI and dashboard edits, reject stale saves and retain direct aliases")
+
+
 def run_auto_concurrency(binary, parent):
     state = parent / "auto-concurrent"
     with contextlib.ExitStack() as stack:
@@ -1026,6 +1128,7 @@ if __name__ == "__main__":
         run_online_cli(binary, parent, first)
         run_interrupted_setup(binary, parent)
         run_auto_pool(binary, parent)
+        run_pool_choices(binary, parent, browser=args.browser)
         run_auto_concurrency(binary, parent)
         run_vela_routing(binary, parent)
         if args.browser:

@@ -40,7 +40,13 @@ fn setup_auto_help_describes_new_and_saved_configurations() {
     assert_eq!(short.stdout, long.stdout);
     let help = String::from_utf8_lossy(&long.stdout);
     assert!(help.contains("setup auto BASE_URL [BASE_URL ...] [--directory DIR]"));
-    assert!(help.contains("setup auto [DIR] [--context TOKENS | --disable]"));
+    assert!(
+        help.contains(
+            "setup auto [DIR] [--context TOKENS] [--exclude ALIAS,ALIAS | --include-all]"
+        )
+    );
+    assert!(help.contains("setup auto [DIR] [--show | --disable]"));
+    assert!(help.contains("reserved for direct requests"));
     assert!(help.contains("auto model ID"));
     assert!(!help.contains("setup connect"));
 }

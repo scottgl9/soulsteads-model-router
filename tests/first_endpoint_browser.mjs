@@ -18,7 +18,13 @@ try {
   page.on("pageerror", error => errors.push(String(error)));
   await page.goto(`${origin}/dashboard`);
   if (phase === "save") await page.getByLabel("One-time enrollment code").fill(fixture.code);
-  await page.getByLabel("Sign-in method").selectOption("password");
+  await page.locator("#operator-fields:enabled").waitFor();
+  if (await page.getByLabel("Sign-in method").isVisible()) {
+    await page.getByLabel("Sign-in method").selectOption("password");
+  } else {
+    assert.equal(await page.locator("#operator-method").inputValue(), "password",
+      "a password-only account is already on the password form");
+  }
   await page.getByLabel("Username").fill(fixture.username);
   await page.getByLabel("Password", { exact: true }).fill(fixture.password);
   const endpointReady = page.waitForResponse(response => response.url() === path && response.request().method() === "GET" && response.ok());

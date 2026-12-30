@@ -742,6 +742,7 @@ fn active_setup_auto(runtime: &crate::Runtime) -> Option<serde_json::Value> {
 struct AutoSettings {
     enabled: bool,
     context_limit: Option<u32>,
+    excluded: Option<Vec<String>>,
     revision: String,
 }
 
@@ -761,7 +762,7 @@ async fn save_setup_auto(
             .revision
             .bytes()
             .all(|value| value.is_ascii_hexdigit())
-        || (!settings.enabled && settings.context_limit.is_some())
+        || (!settings.enabled && (settings.context_limit.is_some() || settings.excluded.is_some()))
     {
         return problem(
             StatusCode::BAD_REQUEST,
@@ -787,6 +788,7 @@ async fn save_setup_auto(
             &console.app.path,
             settings.enabled,
             settings.context_limit,
+            settings.excluded,
             Some(&settings.revision),
         )
     })
@@ -799,7 +801,7 @@ async fn save_setup_auto(
         ),
         Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => problem(
             StatusCode::BAD_REQUEST,
-            "Choose an unused auto alias and a context limit that fits a local endpoint.",
+            "Choose distinct local endpoints, keep an unused auto alias and include a model that fits the context and any saved Vela preferences.",
         ),
         Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
             problem(StatusCode::UNAUTHORIZED, "Sign in to configure auto.")

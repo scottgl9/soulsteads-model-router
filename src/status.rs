@@ -619,6 +619,7 @@ pub(super) async fn status(State(runtime): State<Arc<Runtime>>, headers: HeaderM
 pub(super) fn http_status_payload(runtime: &Runtime) -> Value {
     // Keep receipts off the policy-control socket: its CLI reader is size-bounded.
     let mut payload = status_payload(runtime);
+    payload["auto_selection"] = auto_selection(runtime);
     let receipts = runtime.route_receipts.lock().unwrap();
     for (route, receipt) in runtime.policy.routes.iter().zip(receipts.iter()) {
         payload["routes"][&route.config.name]["recent_request"] = receipt
@@ -627,6 +628,61 @@ pub(super) fn http_status_payload(runtime: &Runtime) -> Value {
             .unwrap_or(Value::Null);
     }
     payload
+}
+
+/// Operator-only, read-only view. Report the actual generated pool, never
+/// infer it from an alias named "auto". Per-client grants already live in
+/// the credential projection. No model call, lease or capacity reservation.
+fn auto_selection(runtime: &Runtime) -> Value {
+    let policy = &runtime.policy;
+    let config = &policy.config;
+    let Some(name) = policy.generated_auto_alias.as_ref() else {
+        return if config.aliases.contains_key(&config.auto_alias.name) {
+            json!({"mode": "manual", "name": config.auto_alias.name})
+        } else {
+            json!({"mode": "off"})
+        };
+    };
+    let alias = &config.aliases[name];
+    let routes: serde_json::Map<String, Value> = policy
+        .routes
+        .iter()
+        .enumerate()
+        .map(|(idx, route)| {
+            let cfg = &route.config;
+            let excluded = config::auto_route_exclusion(cfg, &config.auto_alias);
+            let reason = excluded.or_else(|| {
+                if runtime.semaphores[idx].is_closed() {
+                    return Some("not_serving");
+                }
+                crate::routing::route_ineligibility(
+                    runtime,
+                    idx,
+                    false,
+                    alias.context_limit,
+                    RequestCapabilities::default(),
+                )
+            });
+            (
+                cfg.name.clone(),
+                json!({
+                    "included": excluded.is_none(), "reason": reason,
+                    "context_limit": cfg.context_limit, "streaming": cfg.streaming,
+                    "tools": cfg.capabilities.iter().any(|c| c == "tools"),
+                }),
+            )
+        })
+        .collect();
+    // Only the three displayed topic mappings. Do not serialize the
+    // classifier settings, source configuration or any request content.
+    let preferences = config.auto_alias.vela.as_ref().map(|settings| {
+        json!({"code": settings.code, "write": settings.write, "general": settings.general})
+    });
+    json!({
+        "mode": "active", "name": name, "context_limit": alias.context_limit,
+        "streaming": alias.streaming, "tools": alias.capabilities.iter().any(|c| c == "tools"),
+        "routes": routes, "preferences": preferences,
+    })
 }
 
 pub(super) fn status_payload(runtime: &Runtime) -> Value {

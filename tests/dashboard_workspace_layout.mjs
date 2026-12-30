@@ -62,7 +62,13 @@ async function capture(name, dimensions, checkLayout=true) {
 }
 try {
   await page.goto(origin+"/dashboard");
-  await page.getByLabel("Sign-in method").selectOption("password");
+  await page.locator("#operator-fields:enabled").waitFor();
+  if (await page.getByLabel("Sign-in method").isVisible()) {
+    await page.getByLabel("Sign-in method").selectOption("password");
+  } else {
+    assert.equal(await page.locator("#operator-method").inputValue(), "password",
+      "a password-only account is already on the password form");
+  }
   if(phase==="save"){
     for(const dimensions of sizes)await capture("enrollment",dimensions);
     await page.setViewportSize(sizes[0]);
@@ -73,7 +79,57 @@ try {
   await page.getByRole("button",{name:phase==="save"?"Create account":"Sign in",exact:true}).click();
   await page.getByText("Connected",{exact:true}).waitFor();
   const panel=page.getByRole("region",{name:"Model endpoints"});
-  if(phase==="save") {
+  if (phase === "pool-edit" || phase === "pool-active") {
+    await page.setViewportSize(sizes[2]);
+    await page.locator("#auto-nav").waitFor();
+    await navigate("Auto mode", "#auto-heading");
+    const auto = page.locator("#auto-panel");
+    const first = auto.getByLabel("Include local-1 in Auto");
+    const second = auto.getByLabel("Include local-2 in Auto");
+    await first.waitFor();
+    const editing = phase === "pool-edit";
+    assert.equal(await first.isChecked(), !editing);
+    assert.equal(await second.isChecked(), editing);
+    const direct = auto.locator(".auto-member").filter({hasText: "Reserved for direct requests"});
+    await direct.getByText(editing ? "setup-local-1" : "setup-local-2", {exact:true}).waitFor();
+    await auto.locator("#auto-saved-state").getByText(/No restart pending/).waitFor();
+    const context = auto.getByLabel("Auto context limit (tokens)", {exact:true});
+    assert.equal(await context.inputValue(), editing ? "8192" : "4096");
+    if (editing) {
+      await auto.getByRole("button", {name:"Configure Auto"}).click();
+      await first.check();
+      await second.uncheck();
+      await context.fill("4096");
+      assert.match(await auto.locator("#auto-effect").innerText(), /After restart · 1 of 2 local endpoints/);
+      assert.ok(await auto.locator("#auto-dirty").isVisible());
+      await auto.getByRole("button", {name:"Save auto settings"}).click();
+      await auto.locator("#auto-saved-state").getByText(/Restart required/).waitFor();
+      assert.ok(await first.isChecked() && !await second.isChecked());
+      assert.ok(!await auto.locator("#auto-dirty").isVisible());
+      assert.match(await direct.innerText(), /setup-local-1/, "live assignments stay until restart");
+    }
+    for (const dimensions of sizes) await capture(phase, dimensions);
+    await context.fill("512");
+    if (editing) {
+      // A session expiring during an edit must not leave a stale console behind.
+      await page.route(origin + "/dashboard/status", route => route.fulfill({status:401}));
+      await page.route(origin + "/dashboard", route => route.fulfill({body:"Sign-in page", contentType:"text/plain"}));
+      await page.locator("#refresh-button").click();
+      await page.getByText("Sign-in page", {exact:true}).waitFor();
+    } else {
+      const dialogs = [];
+      page.on("dialog", async dialog => {
+        dialogs.push(dialog.type());
+        if (dialogs.length === 1) await dialog.dismiss();
+        else await dialog.accept();
+      });
+      await page.locator("#signout-button").click();
+      assert.equal(await context.inputValue(), "512", "cancelled sign-out preserves the draft");
+      await page.locator("#signout-button").click();
+      await page.locator("#operator-fields:enabled").waitFor();
+      assert.deepEqual(dialogs, ["confirm", "confirm"], "no second unload prompt after sign-out");
+    }
+  } else if(phase==="save") {
     await navigate("Model endpoints","#first-endpoint-heading");
     await panel.getByText(/Local discovery checks/).waitFor();
     if (focused) {
@@ -140,6 +196,102 @@ try {
       await page.locator("#overview-route-list").getByText("setup-layout-chat", {exact:true}).waitFor();
     }
     for(const dimensions of sizes)await capture("overview",dimensions);
+    if (focused) {
+      await navigate("Auto mode","#auto-heading");
+      const auto = page.locator("#auto-panel");
+      await auto.locator("#auto-state").getByText("Enabled", {exact:true}).waitFor();
+      assert.match(await auto.locator("#auto-result").innerText(), /1 of 1 pool route available/);
+      assert.equal(await auto.locator("#auto-client option").count(), 2);
+      await auto.getByLabel("Client grant").selectOption("setup-client");
+      for(const dimensions of sizes)await capture("auto",dimensions);
+      const history = auto.locator("#auto-observations");
+      await history.getByText("Why this model?").click();
+      assert.match(await history.innerText(), /Only eligible route/);
+      assert.doesNotMatch(await history.innerText(), /Hi fixture/);
+      const trace = history.getByRole("button", {name:"Trace request"});
+      assert.equal(await trace.getAttribute("data-event-id"), fixture.request_id);
+      await trace.click();
+      const timeline = page.locator("#request-trace");
+      await timeline.getByText(fixture.request_id, {exact:true}).waitFor();
+      assert.ok(await timeline.locator("li").count() >= 2);
+      await timeline.getByRole("button", {name:"Close timeline"}).click();
+      await navigate("Auto mode","#auto-heading");
+      await auto.getByLabel("Request tokens").fill("100000");
+      assert.match(await auto.locator("#auto-members").innerText(), /Above the Auto context limit/);
+      await auto.getByRole("button",{name:"Reset preview"}).click();
+      await auto.getByLabel("Streaming", {exact:true}).check();
+      assert.match(await auto.locator("#auto-members").innerText(), /Streaming off for Auto/);
+      await auto.getByLabel("Streaming", {exact:true}).uncheck();
+      await auto.getByLabel("Tool calls", {exact:true}).check();
+      assert.match(await auto.locator("#auto-members").innerText(), /Tool calls off for Auto/);
+      await auto.getByRole("button",{name:"Reset preview"}).click();
+      await auto.getByRole("button",{name:"Configure Auto"}).click();
+      await auto.getByLabel("Include layout-chat in Auto").uncheck();
+      assert.equal(await auto.locator("#auto-save").isDisabled(), true);
+      assert.match(await auto.locator("#auto-effect").innerText(), /at least one local endpoint/);
+      await auto.getByRole("button",{name:"Include all local endpoints"}).click();
+      assert.equal(await auto.locator("#auto-save").isEnabled(), true);
+      const context = page.locator("#first-endpoint-auto-context");
+      await context.fill("100000");
+      assert.equal(await auto.locator("#auto-save").isDisabled(), true);
+      assert.match(await auto.locator("#auto-effect").innerText(), /No local endpoint fits/);
+      await auto.locator("#auto-suggested").click();
+      assert.equal(await context.inputValue(),String(fixture.endpoint.context_limit));
+      await context.fill("4096");
+      await navigate("Model endpoints","#first-endpoint-heading");
+      assert.equal(await panel.locator("#first-endpoint-auto-context").inputValue(),"4096");
+      await panel.getByRole("button",{name:"Undo Auto edits"}).click();
+      assert.equal(await context.inputValue(),String(fixture.endpoint.context_limit));
+      await navigate("Overview","#overview-heading");
+      const lifetime = page.getByRole("button", {name:"Lifetime", exact:true});
+      await lifetime.click();
+      assert.equal(await lifetime.getAttribute("aria-pressed"), "true");
+      assert.equal(await page.locator("#traffic progress").count(), 1);
+      await page.getByRole("button", {name:"Show routes · Eligible now"}).click();
+      assert.equal(await page.locator("#route-eligibility-filter").inputValue(), "eligible");
+      await page.locator("#reset-routes").click();
+      await page.keyboard.press("Control+k");
+      const search = page.locator("#finder-input");
+      await search.fill("setup-layout route");
+      assert.equal(await page.locator("#finder-results button").count(), 1);
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      assert.match(await page.locator("#route-detail-content").innerText(), /setup-layout-chat/);
+      await page.keyboard.press("/");
+      assert.equal(await page.evaluate(() => document.activeElement.id), "route-filter");
+      await page.keyboard.press("Control+k");
+      await search.fill("alias layout-chat");
+      await page.keyboard.press("Enter");
+      assert.equal(await page.locator("#alias-filter").inputValue(), "layout-chat");
+      await page.locator("#reset-aliases").click();
+
+      const prefs = page.locator("#preferences-form");
+      const chosen = {theme:"dark", density:"compact", layout:"rows", start:"auto", refresh:"0", limit:"10"};
+      await page.locator("#open-preferences").click();
+      for (const [name, value] of Object.entries(chosen)) {
+        await prefs.locator("select[name=" + name + "]").selectOption(value);
+      }
+      await prefs.getByRole("button",{name:"Save preferences"}).click();
+      const storage = () => page.evaluate(() => JSON.parse(localStorage.getItem("soulsteads.router.display.v1")));
+      assert.deepEqual(await storage(), chosen, "only enumerated display options may be saved");
+      await page.goto(origin + "/dashboard");
+      await page.getByText("Connected", {exact:true}).waitFor();
+      await page.locator("#auto-heading").waitFor();
+      assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+      assert.equal(await page.locator("html").getAttribute("data-density"), "compact");
+      assert.equal(await page.locator("#poll-label").innerText(), "Manual refresh");
+      assert.equal(await page.locator("#routes").getAttribute("data-layout"), "rows");
+      for (const dimensions of sizes) await capture("auto-dark", dimensions);
+      await navigate("Routes", "#routes-heading");
+      for (const dimensions of sizes) await capture("routes-dark", dimensions);
+      await page.locator("#open-preferences").click();
+      await prefs.getByRole("button", {name:"Restore defaults"}).click();
+      await prefs.getByRole("button",{name:"Save preferences"}).click();
+      assert.equal(await storage(), null);
+      assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+      assert.equal(await page.locator("#route-layout").inputValue(), "cards");
+      await navigate("Overview","#overview-heading");
+    }
     if (focused) {
       const focusAfterResize = [];
       // The CSS may hide a previously focused control before the media-query

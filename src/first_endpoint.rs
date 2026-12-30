@@ -32,7 +32,8 @@ const SETUP_USAGE: &str = "Usage:
       [--alias ALIAS] [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools] [--append | --replace]
   soulsteads-router setup auto BASE_URL [BASE_URL ...] [--directory DIR]
       [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools]
-  soulsteads-router setup auto [DIR] [--context TOKENS | --disable]
+  soulsteads-router setup auto [DIR] [--context TOKENS] [--exclude ALIAS,ALIAS | --include-all]
+  soulsteads-router setup auto [DIR] [--show | --disable]
   soulsteads-router setup vela [DIR] --share-last-message [--code ALIAS] [--write ALIAS] [--general ALIAS] [--port PORT]
   soulsteads-router setup vela [DIR] --disable
   soulsteads-router setup vela-preview [--port PORT] < SAMPLE_TEXT
@@ -42,10 +43,14 @@ const AUTO_HELP: &str = "Route requests to eligible local inference servers with
 Usage:
   soulsteads-router setup auto BASE_URL [BASE_URL ...] [--directory DIR]
       [--context TOKENS] [--lanes COUNT] [--port PORT] [--stream] [--tools]
-  soulsteads-router setup auto [DIR] [--context TOKENS | --disable]
+  soulsteads-router setup auto [DIR] [--context TOKENS] [--exclude ALIAS,ALIAS | --include-all]
+  soulsteads-router setup auto [DIR] [--show | --disable]
 
 Supply server URLs to verify them and create a new configuration. Supply a
 setup directory to enable, adjust, or disable auto for saved endpoints.
+Use --show to inspect saved choices without making changes. --exclude
+replaces the list of local aliases reserved for direct requests.
+--include-all removes exclusions. Other edits preserve the list.
 Use --stream to require verified streaming on every server. Use --tools to
 enable tools on servers that pass the check. Start or restart Router to apply
 the saved configuration.";
@@ -197,6 +202,7 @@ struct ManagedSetup {
     port: u16,
     endpoints: Vec<FirstEndpoint>,
     auto_context: Option<u32>,
+    excluded: Vec<String>,
     vela: Option<crate::vela::Settings>,
     refresh_seconds: Option<u64>,
     affinity_lease_seconds: Option<u64>,
@@ -205,7 +211,9 @@ struct ManagedSetup {
 impl ManagedSetup {
     fn auto_candidates(&self, context: u32) -> impl Iterator<Item = &FirstEndpoint> {
         self.endpoints.iter().filter(move |endpoint| {
-            endpoint.provider == "local" && endpoint.context_limit >= context
+            endpoint.provider == "local"
+                && endpoint.context_limit >= context
+                && !self.excluded.contains(&endpoint.alias)
         })
     }
 
@@ -332,6 +340,32 @@ fn policy(dir: &Path, managed: &ManagedSetup, include_pool_limit: bool) -> io::R
             value["auto_alias"]["vela"] = serde_json::to_value(vela)?;
         }
     }
+    if !managed.excluded.is_empty() {
+        let mut seen = HashSet::new();
+        for name in &managed.excluded {
+            if !seen.insert(name)
+                || !managed
+                    .endpoints
+                    .iter()
+                    .any(|e| e.provider == "local" && &e.alias == name)
+            {
+                return Err(invalid(
+                    "Choose distinct saved local aliases to exclude from auto.",
+                ));
+            }
+        }
+        // Preserve exclusions when Auto is turned off. Re-enabling must
+        // not silently bring reserved endpoints back into the pool.
+        if managed.auto_context.is_none() {
+            value["auto_alias"] = json!({"enabled":false});
+        }
+        let routes: Vec<_> = managed
+            .excluded
+            .iter()
+            .map(|alias| format!("setup-{alias}"))
+            .collect();
+        value["auto_alias"]["exclude_routes"] = json!(routes);
+    }
     let mut bytes = serde_json::to_vec_pretty(&value)?;
     bytes.push(b'\n');
     Ok(bytes)
@@ -410,6 +444,7 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
     }
     let auto_context = value
         .get("auto_alias")
+        .filter(|auto| auto["enabled"] != false)
         .map(|auto| {
             auto["context_limit"]
                 .as_u64()
@@ -417,6 +452,18 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
                 .ok_or_else(conflict)
         })
         .transpose()?;
+    let excluded = value["auto_alias"]
+        .get("exclude_routes")
+        .map(|names| serde_json::from_value::<Vec<String>>(names.clone()).map_err(|_| conflict()))
+        .transpose()?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|name| {
+            name.strip_prefix("setup-")
+                .map(str::to_owned)
+                .ok_or_else(conflict)
+        })
+        .collect::<io::Result<_>>()?;
     let vela = value["auto_alias"]
         .get("vela")
         .map(|settings| serde_json::from_value(settings.clone()).map_err(|_| conflict()))
@@ -425,6 +472,7 @@ fn parse_managed(dir: &Path, bytes: &[u8]) -> io::Result<ManagedSetup> {
         port,
         endpoints,
         auto_context,
+        excluded,
         vela,
         refresh_seconds: optional_integer(&value, "refresh_seconds")?,
         affinity_lease_seconds: optional_integer(&value, "affinity_lease_seconds")?,
@@ -968,6 +1016,7 @@ fn list(config: &Path) -> io::Result<Vec<FirstEndpoint>> {
 #[derive(Serialize)]
 pub(super) struct AutoSetupStatus {
     context_limit: Option<u32>,
+    excluded: Vec<String>,
     suggested_context: Option<u32>,
     candidates: Vec<String>,
     streaming: bool,
@@ -1012,12 +1061,18 @@ pub(super) fn setup_status(
                 route.key.as_deref(),
             )
         });
+    let auto = auto_status(&managed, &bytes);
+    Ok((managed.endpoints, pending, auto))
+}
+
+fn auto_status(managed: &ManagedSetup, bytes: &[u8]) -> AutoSetupStatus {
     let suggested_context = managed.recommended_auto_context();
     let candidates: Vec<_> = managed
         .auto_candidates(managed.auto_context.or(suggested_context).unwrap_or(0))
         .collect();
-    let auto = AutoSetupStatus {
+    AutoSetupStatus {
         context_limit: managed.auto_context,
+        excluded: managed.excluded.clone(),
         suggested_context,
         streaming: !candidates.is_empty() && candidates.iter().all(|endpoint| endpoint.streaming),
         tools: candidates.iter().any(|endpoint| endpoint.tools),
@@ -1025,10 +1080,9 @@ pub(super) fn setup_status(
             .iter()
             .map(|endpoint| endpoint.alias.clone())
             .collect(),
-        revision: revision(&bytes),
-        vela: managed.vela,
-    };
-    Ok((managed.endpoints, pending, auto))
+        revision: revision(bytes),
+        vela: managed.vela.clone(),
+    }
 }
 
 fn revision(bytes: &[u8]) -> String {
@@ -1164,6 +1218,7 @@ pub(super) fn remove(config: &Path, alias: &str) -> io::Result<()> {
             .position(|e| e.alias == alias)
             .ok_or_else(conflict)?;
         let removed = managed.endpoints.remove(index);
+        managed.excluded.retain(|name| name != alias);
         Ok((removed.provider == "openai").then_some(removed.alias))
     })
 }
@@ -1172,9 +1227,14 @@ pub(super) fn set_auto(
     config: &Path,
     enabled: bool,
     context: Option<u32>,
+    excluded: Option<Vec<String>>,
     expected_revision: Option<&str>,
 ) -> io::Result<()> {
     write_managed(config, expected_revision, |_, managed| {
+        if let Some(excluded) = excluded {
+            managed.excluded = excluded;
+            managed.excluded.sort();
+        }
         managed.auto_context = if enabled {
             Some(
                 context
@@ -1422,6 +1482,7 @@ fn init_setup(
         port,
         endpoints,
         auto_context: None,
+        excluded: Vec::new(),
         vela: None,
         refresh_seconds: None,
         affinity_lease_seconds: None,
@@ -1467,6 +1528,7 @@ struct SetupOptions<'a> {
     append: bool,
     replace: bool,
     disable: bool,
+    excluded: Option<Vec<String>>,
 }
 
 fn setup_options(args: &[String]) -> io::Result<SetupOptions<'_>> {
@@ -1476,14 +1538,20 @@ fn setup_options(args: &[String]) -> io::Result<SetupOptions<'_>> {
     while let Some(flag) = args.next() {
         if matches!(
             flag,
-            "--stream" | "--tools" | "--append" | "--replace" | "--disable"
+            "--stream" | "--tools" | "--append" | "--replace" | "--disable" | "--include-all"
         ) {
             if !flags.insert(flag) {
                 return Err(invalid(SETUP_USAGE));
             }
         } else if matches!(
             flag,
-            "--directory" | "--model" | "--alias" | "--context" | "--lanes" | "--port"
+            "--directory"
+                | "--model"
+                | "--alias"
+                | "--context"
+                | "--lanes"
+                | "--port"
+                | "--exclude"
         ) {
             let value = args
                 .next()
@@ -1513,6 +1581,12 @@ fn setup_options(args: &[String]) -> io::Result<SetupOptions<'_>> {
             .filter(|count| (1..=64).contains(count))
             .ok_or_else(|| invalid("Use --lanes with a count from 1 to 64"))
     })?;
+    let excluded = match (flags.contains("--include-all"), values.get("--exclude")) {
+        (true, Some(_)) => return Err(invalid(SETUP_USAGE)),
+        (true, None) => Some(Vec::new()),
+        (false, Some(names)) => Some(names.split(',').map(str::to_owned).collect()),
+        (false, None) => None,
+    };
     Ok(SetupOptions {
         directory: values.get("--directory").copied().map(Path::new),
         model: values.get("--model").copied(),
@@ -1528,6 +1602,7 @@ fn setup_options(args: &[String]) -> io::Result<SetupOptions<'_>> {
         append: flags.contains("--append"),
         replace: flags.contains("--replace"),
         disable: flags.contains("--disable"),
+        excluded,
     })
 }
 
@@ -1649,6 +1724,7 @@ async fn connect_local(base_url: &str, args: &[String]) -> io::Result<()> {
     let options = setup_options(args)?;
     let existing = options.append || options.replace;
     if options.disable
+        || options.excluded.is_some()
         || (existing && options.port.is_some())
         || (options.append && options.replace)
     {
@@ -1713,12 +1789,36 @@ async fn connect_local(base_url: &str, args: &[String]) -> io::Result<()> {
 async fn setup_auto(args: &[String]) -> io::Result<()> {
     let urls = args.iter().take_while(|arg| !arg.starts_with("--")).count();
     let (targets, flags) = args.split_at(urls);
+    if matches!(flags, [flag] if flag == "--show") {
+        if targets.len() > 1 || targets.first().is_some_and(|target| target.contains("://")) {
+            return Err(invalid(SETUP_USAGE));
+        }
+        let path = selected_path(targets.first().map(Path::new))?;
+        let (path, dir) = config_directory(&path.join("config.yaml"))?;
+        let bytes = snapshot(&dir, CONFIG, 65536)?.0;
+        let managed = parse_managed(&path, &bytes)?;
+        let endpoints: Vec<_> = managed
+            .endpoints
+            .iter()
+            .map(|e| {
+                json!({
+                    "alias": e.alias, "provider": e.provider, "context_limit": e.context_limit,
+                    "streaming": e.streaming, "tools": e.tools, "lanes": e.lanes
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            json!({"auto":auto_status(&managed, &bytes), "endpoints":endpoints})
+        );
+        return Ok(());
+    }
     let options = setup_options(flags)?;
     if options.alias.is_some() || options.model.is_some() || options.append || options.replace {
         return Err(invalid(SETUP_USAGE));
     }
     if targets.first().is_some_and(|target| target.contains("://")) {
-        if options.disable {
+        if options.disable || options.excluded.is_some() {
             return Err(invalid(SETUP_USAGE));
         }
         let path = selected_path(options.directory)?;
@@ -1774,7 +1874,7 @@ async fn setup_auto(args: &[String]) -> io::Result<()> {
             || options.lanes != 1
             || options.stream
             || options.tools
-            || (options.disable && options.context.is_some())
+            || (options.disable && (options.context.is_some() || options.excluded.is_some()))
         {
             return Err(invalid(SETUP_USAGE));
         }
@@ -1783,6 +1883,7 @@ async fn setup_auto(args: &[String]) -> io::Result<()> {
             &path.join("config.yaml"),
             !options.disable,
             options.context,
+            options.excluded,
             None,
         )?;
         println!(

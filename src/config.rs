@@ -50,6 +50,10 @@ pub struct Config {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AutoAlias {
+    /// These physical route names retain their direct aliases but are
+    /// never added to the generated pool.
+    #[serde(default)]
+    pub exclude_routes: Vec<String>,
     /// Optional host-local Vela preference for ordinary auto chat requests.
     #[serde(default)]
     pub(crate) vela: Option<crate::vela::Settings>,
@@ -73,6 +77,7 @@ fn default_auto_context() -> u32 {
 impl Default for AutoAlias {
     fn default() -> Self {
         Self {
+            exclude_routes: Vec::new(),
             vela: None,
             enabled: false,
             tools: false,
@@ -1479,7 +1484,32 @@ pub(crate) fn read(path: &Path) -> Result<Config, String> {
     serde_yaml::from_str(&text).map_err(|e| format!("config parse: {e}"))
 }
 
+// Keep the operator's explanation of pool membership in step with the
+// generated alias. Cloud routes always require an explicit, named opt-in.
+pub(crate) fn auto_route_exclusion(route: &Route, auto: &AutoAlias) -> Option<&'static str> {
+    match route.kind {
+        RouteKind::Cloud => Some("cloud"),
+        RouteKind::Embedding => Some("embedding"),
+        RouteKind::Systemone => Some("systemone"),
+        _ if !route.enabled => Some("disabled"),
+        _ if auto.exclude_routes.contains(&route.name) => Some("excluded"),
+        _ if !route.capabilities.iter().any(|c| c == "text") => Some("non_text"),
+        _ if route.context_limit < auto.context_limit => Some("context"),
+        _ => None,
+    }
+}
+
 pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
+    let mut excluded = HashSet::new();
+    for name in &config.auto_alias.exclude_routes {
+        if !excluded.insert(name)
+            || !config.routes.iter().any(|route| {
+                &route.name == name && matches!(route.kind, RouteKind::Local | RouteKind::Headroom)
+            })
+        {
+            return Err("auto_alias.exclude_routes must list distinct local route names".into());
+        }
+    }
     let generated_auto_alias = (config.auto_alias.enabled
         && !config.aliases.contains_key(&config.auto_alias.name))
     .then(|| config.auto_alias.name.clone());
@@ -1490,18 +1520,7 @@ pub(crate) fn load_parsed(mut config: Config) -> Result<Policy, String> {
         let mut fitting: Vec<_> = config
             .routes
             .iter()
-            .filter(|route| {
-                route.enabled
-                    && route.context_limit >= context
-                    && route
-                        .capabilities
-                        .iter()
-                        .any(|capability| capability == "text")
-                    && !matches!(
-                        route.kind,
-                        RouteKind::Embedding | RouteKind::Systemone | RouteKind::Cloud
-                    )
-            })
+            .filter(|route| auto_route_exclusion(route, &config.auto_alias).is_none())
             .collect();
         fitting.sort_by_key(|route| std::cmp::Reverse(route.safe_concurrency));
         // An alias may only stream when every one of its routes can.
@@ -2424,6 +2443,39 @@ mod auto_alias_tests {
         )
         .unwrap();
         assert_eq!(legacy.config.aliases["auto"].capabilities, ["text"]);
+    }
+
+    #[test]
+    fn auto_exclusions_apply_before_feature_checks_and_require_known_local_routes() {
+        let chat = route("chat", "local", 1, 32768, true);
+        let mut direct = route("direct", "local", 2, 32768, false);
+        direct["capabilities"] = serde_json::json!(["text", "tools"]);
+        let routes = serde_json::json!([chat, direct]);
+        let mut auto = serde_json::json!({"enabled":true, "exclude_routes":["direct"]});
+        let policy = auto_policy(routes.clone(), auto.clone()).unwrap();
+        assert_eq!(auto_routes(&policy), [("chat", 10, false)]);
+        assert!(policy.config.aliases["auto"].streaming);
+        assert_eq!(policy.routes.len(), 2);
+        auto["tools"] = true.into();
+        assert!(auto_policy(routes.clone(), auto).is_err());
+        for names in [vec!["absent"], vec!["chat", "chat"], vec!["direct", "chat"]] {
+            assert!(
+                auto_policy(
+                    routes.clone(),
+                    serde_json::json!({"enabled":true, "exclude_routes":names}),
+                )
+                .is_err()
+            );
+        }
+        let root = tempfile::tempdir().unwrap();
+        let cloud = cloud_route(root.path());
+        assert!(
+            auto_policy(
+                serde_json::json!([chat, cloud]),
+                serde_json::json!({"enabled":true, "exclude_routes":["openai"]}),
+            )
+            .is_err()
+        );
     }
 
     #[test]

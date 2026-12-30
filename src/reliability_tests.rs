@@ -1048,6 +1048,49 @@ async fn response_code(response: Response) -> String {
 }
 
 #[tokio::test]
+async fn auto_dashboard_snapshot_reports_grants_and_health_without_selecting_a_model() {
+    let routes = auto_reply_routes(3).await;
+    let (_dir, runtime, _) = auto_route_fixture(&routes, false, &["route-0"]);
+    let _busy = runtime.semaphores[1]
+        .clone()
+        .try_acquire_many_owned(2)
+        .unwrap();
+    runtime.observations.lock().unwrap()[2].status = RouteStatus::Unreachable;
+    let snapshot = http_status_payload(&runtime);
+    let pool = &snapshot["auto_selection"];
+    assert_eq!(pool["mode"], "active");
+    assert_eq!(pool["name"], "test");
+    assert_eq!(pool["context_limit"], 2000);
+    assert_eq!(pool["streaming"], true);
+    assert_eq!(pool["tools"], false);
+    assert_eq!(pool["preferences"], Value::Null);
+    let grants = snapshot["credentials"]["fixture"]["aliases"]["test"]
+        .as_array()
+        .unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0]["route"], "route-0");
+    assert_eq!(pool["routes"]["route-0"]["reason"], Value::Null);
+    assert_eq!(pool["routes"]["route-1"]["reason"], "full");
+    assert_eq!(pool["routes"]["route-2"]["reason"], "unreachable");
+    assert!(
+        pool["routes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|spec| spec["included"] == true)
+    );
+    assert!(status_payload(&runtime).get("auto_selection").is_none());
+    assert_eq!(runtime.semaphores[0].available_permits(), 2);
+    assert!(routes.iter().all(|r| r.calls.load(Ordering::Relaxed) == 0));
+
+    let (_dir, manual, _) = auto_route_fixture(&routes, true, &[]);
+    assert_eq!(
+        http_status_payload(&manual)["auto_selection"],
+        json!({"mode":"manual", "name":"test"})
+    );
+}
+
+#[tokio::test]
 async fn generated_auto_prefers_free_pin_and_uses_all_compatible_slots() {
     let routes = auto_reply_routes(3).await;
     let (_dir, runtime, headers) = auto_route_fixture(&routes, false, &[]);

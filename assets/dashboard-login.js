@@ -1,6 +1,12 @@
 "use strict";
 
 (async () => {
+  try {
+    const { theme } = JSON.parse(localStorage.getItem("soulsteads.router.display.v1") || "{}");
+    if (theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches)) {
+      document.documentElement.dataset.theme = "dark";
+    }
+  } catch { /* Storage can be unavailable in a private window. */ }
   const setup = document.body.hasAttribute("data-first-run");
   const grant = document.body.dataset.localGrant || "";
   const localPending = document.body.hasAttribute("data-local-pending");
@@ -32,6 +38,8 @@
     configureField(key, !setup && !passwordMode);
     byId("setup-fields").hidden = !setup || Boolean(grant);
     byId("operator-key-input").hidden = setup || passwordMode;
+    byId("operator-toggle").textContent = passwordMode ? "Use a key instead" : "Use username and password instead";
+    byId("account-hint").hidden = !setup || !passwordMode;
   };
   let pending;
   byId("operator-heading").textContent = setup ? "Create the first owner account" : "Sign in";
@@ -48,7 +56,8 @@
     method.querySelector('[value="both"]').hidden = !setup;
     byId("operator-method-wrap").hidden = Boolean(grant) || !(modes.key && modes.password);
     byId("operator-toggle").hidden = Boolean(grant) || !(modes.key && modes.password);
-    method.value = (grant || localPending) ? "password" : modes.key ? "key" : "password";
+    if (!modes.key && !modes.password) throw new Error();
+    method.value = (grant || (localPending && modes.password)) ? "password" : modes.key ? "key" : "password";
     update();
     fields.disabled = false;
     notice.textContent = "";
@@ -59,8 +68,8 @@
   method.addEventListener("change", update);
   byId("operator-toggle").addEventListener("click", () => {
     method.value = method.value === "key" ? "password" : "key";
-    byId("operator-toggle").textContent = method.value === "key" ? "Use username and password instead" : "Use a key instead";
     update();
+    (method.value === "password" ? username : setup ? code : key).focus();
   });
   const confirm = byId("operator-continue");
   const revealNotice = byId("operator-reveal-notice");

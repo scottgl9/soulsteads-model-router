@@ -26,13 +26,14 @@
         <span class="nav-label">Workspace</span>
         <a href="#overview-heading" data-view="overview" aria-current="location"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
         <a href="#first-endpoint-heading" data-view="endpoints" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg>Model endpoints</a>
+        <a id="auto-nav" href="#auto-heading" data-view="auto" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15a8 8 0 1 1 16 0M12 13l5-6M4 19h16"/><circle cx="12" cy="13" r="2"/></svg>Auto mode</a>
         <a href="#routes-heading" data-view="routes"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 12h4m0 0 5-7h1m-6 7 5 7h1"/></svg>Routes</a>
       </div>
       <div class="nav-group">
         <span class="nav-label">Policy</span>
         <a href="#routing-heading" data-view="routing"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h14M9 3v4m6 3v4m-5 3v4"/></svg>Routing policies</a>
         <a href="#alias-heading" data-view="aliases"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg>Model aliases</a>
-        <a id="account-nav" href="#account-heading" data-view="account" hidden>Account settings</a>
+        <a id="account-nav" href="#account-heading" data-view="account" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg>Account settings</a>
         <a id="storage-nav" href="#storage-heading" data-view="storage" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 4 16 4 16 0V5M4 12v7c0 4 16 4 16 0v-7"/></svg>Settings storage</a>
       </div>
       <div class="nav-group">
@@ -44,17 +45,25 @@
       </div>
     </nav>
     <div class="sidebar-footer">
-      <span class="sidebar-footer-mark" aria-hidden="true">◎</span><span><strong>Operator console</strong><small>Monitor routes · manage settings</small></span>
+      <span class="sidebar-footer-mark" aria-hidden="true">◎</span><span><strong>Operator console</strong><small id="poll-label">Manual refresh</small></span>
     </div>
   </aside>
   <main id="router-content" class="shell" tabindex="-1">
     <header class="masthead">
-      <div>
+      <div class="workspace-title">
         <p class="workspace-crumb">Workspace <span aria-hidden="true">/</span> <strong id="current-view-label">Overview</strong></p>
         <h1 id="overview-heading" tabindex="-1">Model Router</h1>
         <p class="subtitle">Read-only operator dashboard</p>
       </div>
-      <div class="connection">
+      <div class="workspace-actions">
+        <button id="open-finder" class="icon-action" type="button" aria-label="Find in console" aria-keyshortcuts="Control+k Meta+k" title="Find in console (Ctrl or ⌘ K)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        </button>
+        <button id="open-preferences" class="icon-action" type="button" aria-label="Console preferences" title="Console preferences">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>
+        </button>
+      </div>
+      <div class="connection" title="Status snapshot">
         <span id="connection-state" class="badge muted" aria-live="polite">Not connected</span>
         <span id="last-updated" class="timestamp">No status loaded</span>
       </div>
@@ -100,22 +109,33 @@
     </section>
     <section class="overview-panel" data-router-view="overview" aria-labelledby="overview-summary-heading">
       <div class="overview-heading">
-        <div><p class="eyebrow">Router status</p><h2 id="overview-summary-heading">At a glance</h2>
-          <p class="section-note">A snapshot of route availability and request activity. Select a section to investigate or change saved settings.</p></div>
+        <div><h2 id="overview-summary-heading">Router overview</h2>
+          <p class="section-note" id="overview-health">Load a status snapshot to see route availability and requests.</p></div>
         <a class="secondary-link" href="#routes-heading">View routes <span aria-hidden="true">→</span></a>
       </div>
       <section id="summary" class="summary-grid" aria-label="Router summary"></section>
+      <div id="traffic-panel" class="panel traffic-panel" hidden>
+        <div class="section-heading">
+          <div><p class="eyebrow">Traffic</p><h2>Route usage</h2></div>
+          <div role="group" class="segmented" aria-label="Route usage period">
+            <button type="button" data-traffic="5m" aria-pressed="true">Last 5 min</button>
+            <button type="button" data-traffic="total" aria-pressed="false">Lifetime</button>
+          </div>
+        </div>
+        <div id="traffic"></div>
+      </div>
       <div class="overview-shortcuts">
         <article class="panel overview-route-panel" aria-labelledby="overview-routes-heading">
           <div class="section-heading"><div><p class="eyebrow">Capacity and health</p><h2 id="overview-routes-heading">Route snapshot</h2></div></div>
-          <p class="section-note">Current evidence, not a reserve of capacity.</p>
+          <p class="section-note">Inspect a route to see its capacity, probes and latest decision.</p>
           <div id="overview-route-list"><p class="empty">Load router status to see routes.</p></div>
           <a class="secondary-link" href="#routes-heading">Inspect routes <span aria-hidden="true">→</span></a>
         </article>
         <article class="panel overview-next" aria-labelledby="overview-next-heading">
-          <p class="eyebrow">Next steps</p><h2 id="overview-next-heading">Manage your Router</h2>
+          <p class="eyebrow">Shortcuts</p><h2 id="overview-next-heading">Manage your Router</h2>
           <div class="quick-links">
             <a id="overview-endpoint-link" href="#first-endpoint-heading" hidden><strong>Set up a model endpoint</strong><span>Discover live models and save a configuration.</span><span aria-hidden="true" class="quick-arrow">→</span></a>
+            <a id="overview-auto-link" href="#auto-heading" hidden><strong>Auto mode</strong><span id="overview-auto-summary">Check automatic selection and model compatibility.</span><span aria-hidden="true" class="quick-arrow">→</span></a>
             <a href="#alias-heading"><strong>Model aliases</strong><span>See which upstream models clients can request.</span><span aria-hidden="true" class="quick-arrow">→</span></a>
             <a href="#routing-heading"><strong>Routing policies</strong><span>Inspect rule order and validate a routing draft.</span><span aria-hidden="true" class="quick-arrow">→</span></a>
             <a href="#telemetry-heading"><strong>Request telemetry</strong><span>Inspect recent request stages and outcomes.</span><span aria-hidden="true" class="quick-arrow">→</span></a>
@@ -125,6 +145,55 @@
     </section>
 
 
+    <section id="auto-panel" class="auto-page" data-router-view="auto" aria-labelledby="auto-heading" hidden>
+      <div class="overview-heading">
+        <div><h2 id="auto-heading" tabindex="-1">Auto mode</h2>
+          <p class="section-note">Choose a compatible local route for each chat request.</p></div>
+        <div class="auto-actions">
+          <button type="button" class="secondary" id="auto-refresh" hidden>Refresh settings</button>
+          <button type="button" id="auto-configure" hidden>Configure Auto</button>
+        </div>
+      </div>
+      <div class="auto-summary panel">
+        <div class="auto-signal">
+          <div class="auto-summary-heading"><span class="eyebrow">Running now</span><span class="badge muted" id="auto-state"></span></div>
+          <strong id="auto-identity"></strong>
+          <p class="section-note" id="auto-caption"></p>
+        </div>
+        <div id="auto-stats" hidden></div>
+      </div>
+      <p id="auto-saved-state" class="section-note" role="status" hidden></p>
+      <p id="auto-readonly" class="section-note" hidden>This view is read-only. Manage the generated alias and client grants in the Router configuration.</p>
+      <a href="#first-endpoint-heading" class="secondary-link" id="auto-add-endpoint" hidden>Set up a local endpoint →</a>
+      <section class="panel" id="auto-pool" aria-labelledby="auto-pool-heading" hidden>
+        <div class="section-heading">
+          <div><p class="eyebrow">Compatibility check</p><h3 id="auto-pool-heading">Which routes can serve a request?</h3></div>
+          <button type="button" id="auto-reset" class="secondary">Reset preview</button>
+        </div>
+        <p class="section-note">Check the current snapshot without sending a prompt or reserving a slot. Actual capacity can change.</p>
+        <div id="auto-criteria" class="filter-strip">
+          <label>Client grant<select id="auto-client"><option value="">Any authorized client</option></select></label>
+          <label>Request tokens<input id="auto-size" type="number" min="1" step="1" placeholder="Input + output"></label>
+          <label><input id="auto-stream" type="checkbox">Streaming</label>
+          <label><input id="auto-tools" type="checkbox">Tool calls</label>
+        </div>
+        <p id="auto-result" role="status"></p>
+        <div id="auto-members"></div>
+        <details class="help-note" id="auto-order">
+          <summary>How Auto chooses between matches</summary>
+          <p class="section-note">An eligible session keeps its route. For a new session, a local Vela preference can favor a compatible model. Otherwise Router compares occupancy and rotates equal choices. It can retry a different route before output begins.</p>
+          <p class="section-note" id="auto-preferences"></p>
+          <p class="section-note">The preview checks the alias, route permissions, features, context and current availability. It does not simulate affinity, classification, deadlines, queueing or client quotas.</p>
+        </details>
+      </section>
+      <div id="auto-settings-host"></div>
+      <section id="auto-receipts" class="panel" aria-labelledby="auto-receipts-heading" hidden>
+        <p class="eyebrow">Routing history</p><h3 id="auto-receipts-heading">Recent Auto decisions</h3>
+        <p class="section-note">The latest recorded request on each route appears here when it used this Auto alias.</p>
+        <div id="auto-observations"></div>
+      </section>
+    </section>
+
     <section id="first-endpoint" class="panel route-detail endpoint-page" data-router-view="endpoints" aria-labelledby="first-endpoint-heading" hidden>
       <div class="section-heading">
         <div><p class="eyebrow">Saved separately</p><h2 id="first-endpoint-heading" tabindex="-1">Model endpoints</h2></div>
@@ -132,14 +201,28 @@
       </div>
       <p class="section-note">Connect a server, choose a model and save it. Restart Router to apply changes.</p>
       <p id="first-endpoint-activation" class="section-note endpoint-activation" role="status" data-state="checking">Checking the saved configuration…</p>
-      <div class="endpoint-saved"><h3>Saved endpoints</h3><div id="first-endpoint-list"></div></div>
+      <div class="endpoint-saved"><div class="endpoint-heading"><h3>Saved endpoints</h3><button type="button" id="jump-endpoint" class="secondary" hidden>Add endpoint</button></div>
+        <label class="filter-label" id="endpoint-filter-wrap" hidden>Find a saved endpoint<input id="endpoint-filter" type="search" autocomplete="off" placeholder="Alias, model or server"></label>
+        <div id="first-endpoint-list"></div><p id="endpoint-empty" class="empty" hidden>No saved endpoints match.</p>
+      </div>
       <div id="first-endpoint-client" class="section-note" hidden>
         <h3>Connect a local client</h3>
         <p>Use <code id="first-endpoint-client-url"></code> and a saved alias as the model ID. The inference key is in <code>client.key</code> beside <code>config.yaml</code>. Check <strong>Routes</strong> for current readiness.</p>
         <p>For Agent Harness or Messaging, choose OpenAI-compatible Chat Completions. Enable streaming or tools in clients that use a matching verified alias.</p>
+        <details id="client-example">
+          <summary>Client example</summary>
+          <label class="filter-label">Client model<select id="client-model"></select></label>
+          <p>Set <code>ROUTER_API_KEY</code> privately on the client. This example lists the models and shows how to send a test request. Running it can incur provider charges.</p>
+          <pre id="client-command" tabindex="0"></pre>
+          <button type="button" id="copy-client" class="secondary">Copy example</button>
+          <span id="client-copy-status" role="status"></span>
+        </details>
       </div>
+      <div id="endpoint-auto-host">
+      <div id="auto-settings">
       <form id="first-endpoint-auto-form" class="endpoint-saved" hidden>
-        <h3>Automatic model selection</h3>
+        <div class="endpoint-heading"><h3 id="auto-settings-heading" tabindex="-1">Automatic model selection</h3>
+          <a class="secondary-link" href="#auto-heading">View Auto mode →</a></div>
         <p id="first-endpoint-auto-status" class="section-note" role="status"></p>
         <p id="first-endpoint-auto-health" class="section-note" role="status" hidden></p>
         <fieldset id="first-endpoint-auto-fields" disabled>
@@ -148,9 +231,27 @@
               <small>Use <code>auto</code> as the model ID to route requests to an available local endpoint.</small></div>
             <div><label for="first-endpoint-auto-context">Auto context limit (tokens)</label>
               <input id="first-endpoint-auto-context" type="number" min="256" max="2000000" required>
-              <small>Only local endpoints that fit this context can participate.</small></div>
+              <small>Only local endpoints that fit this context can participate.</small>
+              <div class="auto-presets">
+                <button type="button" class="text-action" id="auto-suggested">Use suggested</button>
+                <button type="button" class="text-action" id="auto-max">Largest context</button>
+              </div></div>
           </div>
-          <button type="submit">Save auto settings</button>
+          <div class="auto-impact">
+            <p id="auto-effect" role="status"></p>
+            <div id="auto-choice">
+              <div class="endpoint-heading"><strong id="auto-choice-title">Endpoints in Auto</strong>
+                <button type="button" id="auto-include-all" class="text-action">Include all local endpoints</button>
+              </div>
+              <small>Clear a selection to reserve an endpoint for direct requests. New local endpoints join automatically if they fit.</small>
+              <div id="auto-candidates" role="group" aria-labelledby="auto-choice-title"></div>
+            </div>
+          </div>
+          <div class="auto-actions">
+            <button type="submit" id="auto-save">Save auto settings</button>
+            <button type="button" id="auto-revert" class="secondary">Undo Auto edits</button>
+            <span id="auto-dirty" class="section-note" hidden>Unsaved settings</span>
+          </div>
         </fieldset>
       </form>
       <details id="first-endpoint-vela" class="endpoint-saved" hidden>
@@ -166,17 +267,24 @@
               <div><label for="first-endpoint-vela-write">Writing preference</label><select id="first-endpoint-vela-write"></select></div>
               <div><label for="first-endpoint-vela-general">General assistance preference</label><select id="first-endpoint-vela-general"></select></div>
             </div>
-            <button id="first-endpoint-vela-save" type="submit">Save Vela settings</button>
+            <div class="auto-actions">
+              <button id="first-endpoint-vela-save" type="submit">Save Vela settings</button>
+              <button id="vela-revert" type="button" class="secondary">Undo Vela edits</button>
+              <span id="vela-dirty" class="section-note" hidden>Unsaved preference</span>
+            </div>
           </fieldset>
           <p id="first-endpoint-vela-status" class="section-note" role="status"></p>
         </form>
         <form id="first-endpoint-vela-preview">
           <label for="first-endpoint-vela-text">Test text</label>
-          <textarea id="first-endpoint-vela-text" rows="3" maxlength="8192" required></textarea>
+          <textarea id="first-endpoint-vela-text" rows="3" maxlength="8192" aria-describedby="vela-limit" required></textarea>
+          <small id="vela-limit">0 of 8,192 bytes. Only this sample goes to local Vela when you run the test.</small>
           <button id="first-endpoint-vela-check" type="submit">Send test text to local Vela</button>
           <p id="first-endpoint-vela-result" class="section-note" role="status"></p>
         </form>
       </details>
+      </div>
+      </div>
       <form id="first-endpoint-form" hidden>
         <ol class="endpoint-steps" aria-label="Endpoint configuration steps">
           <li data-endpoint-step="connect"><span aria-hidden="true">1</span><strong>Connect server</strong><small>Discover models</small></li>
@@ -243,7 +351,14 @@
           <input id="telemetry-filter" type="search" autocomplete="off" placeholder="Request ID, route, or stage" disabled>
         </label>
       </div>
-      <p class="section-note">Search the latest status snapshot. Up to 30 matches are shown, newest first. No prompt or response text is stored in this view.</p>
+      <p class="section-note">Explore recent events by request ID, route or stage. Prompts and responses stay out of this view.</p>
+      <div class="filter-strip">
+        <label>Stage<select id="telemetry-stage" disabled><option value="">All stages</option></select></label>
+        <label>Time window<select id="telemetry-window" disabled><option value="">Entire snapshot</option><option value="60">Last minute</option><option value="300">Last 5 minutes</option><option value="900">Last 15 minutes</option></select></label>
+        <label>Sort events<select id="telemetry-order" disabled><option value="latest">Newest first</option><option value="elapsed">Longest elapsed</option></select></label>
+        <button type="button" id="reset-telemetry" class="secondary" disabled>Clear filters</button>
+      </div>
+      <section id="request-trace" hidden aria-label="Request timeline"></section>
       <div id="realtime-telemetry"><p class="empty">No telemetry loaded.</p></div>
     </section>
 
@@ -254,7 +369,9 @@
           <p class="eyebrow">Routing evidence</p>
           <h2 id="routes-heading" tabindex="-1">Routes</h2>
         </div>
-        <div class="route-toolbar" role="group" aria-label="Route triage filters and actions">
+        <button id="download-diagnostics" type="button" aria-describedby="safe-diagnostics-note" class="secondary" disabled>Download redacted diagnostics</button>
+      </div>
+      <div class="filter-strip route-options" role="group" aria-label="Route triage filters and actions">
           <label class="filter-label" for="route-filter">Search routes
             <input id="route-filter" type="search" autocomplete="off" placeholder="Name, model, or state" disabled>
           </label>
@@ -266,13 +383,17 @@
               <option value="unavailable">Not serving</option>
               <option value="disabled">Disabled</option>
               <option value="unknown">Unknown</option>
+              <option value="attention">Needs attention</option>
             </select>
           </label>
-          <button id="download-diagnostics" type="button" aria-describedby="safe-diagnostics-note" disabled>Download redacted diagnostics</button>
-        </div>
+        <label>Sort routes<select id="route-order" disabled><option value="name">Route name</option><option value="attention">Attention first</option><option value="capacity">Most free slots</option><option value="traffic">Most attempts · 5 min</option><option value="latency">Slowest probe</option></select></label>
+        <label>Layout<select id="route-layout" disabled><option value="cards">Cards</option><option value="rows">Rows</option></select></label>
+        <button id="reset-routes" type="button" class="secondary" disabled>Clear filters</button>
       </div>
-      <p class="section-note" id="route-triage-note">Eligibility is estimated from this status snapshot; it does not reserve capacity or guarantee the next selection. Attempts are route selection attempts, not unique client requests.</p>
-      <p id="safe-diagnostics-note" class="section-note">The download uses an explicit redacted projection. It omits route names, models, endpoints, aliases, credential details, policy identities, and backend metrics.</p>
+      <details class="help-note"><summary>How to read these results</summary>
+        <p class="section-note" id="route-triage-note">Eligibility reflects this snapshot. Capacity may change before the next request. One request can make several route attempts.</p>
+        <p id="safe-diagnostics-note" class="section-note">The diagnostics file omits route names, models, endpoints, aliases, credentials, policy identities and backend metrics.</p>
+      </details>
       <p id="route-result-count" class="result-count" role="status" aria-live="polite" aria-atomic="true">No route status loaded.</p>
       <div id="routes" class="route-grid" aria-live="polite"></div>
     </section>
@@ -295,7 +416,7 @@
           <button id="new-routing-draft" type="button" hidden>New routing policy draft</button>
         </div>
       </div>
-      <p class="section-note">Follow each path from a request through ordered rules, the decision model or default, and into its configured model routes. Signed-in operators can edit a visual draft, validate it, and export the policy before staging it. These are not live request decisions: credentials, session pins, request fit and backend availability still matter. See <a href="#alias-heading">Model aliases &amp; endpoints</a> for the backend addresses.</p>
+      <p class="section-note">Preview rule order and destinations. Credentials, session pins and capacity affect live decisions. See <a href="#alias-heading">Model aliases &amp; endpoints</a> for backend addresses.</p>
       <div id="routing-draft"></div>
       <div id="reload-host"></div>
       <div id="routing-policies" class="list" aria-live="polite"></div>
@@ -308,7 +429,13 @@
           <input id="alias-filter" type="search" autocomplete="off" placeholder="Alias, route, model, or address" disabled>
         </label>
       </div>
-      <p class="section-note">See which configured route, upstream model ID, and physical endpoint sit behind each local alias. Proxy addresses are listed separately. These mappings do not grant access or show which endpoint served a request.</p>
+      <p class="section-note">Trace aliases to local models and physical endpoints. Access still depends on the client’s grants.</p>
+      <div class="filter-strip">
+        <label>Route availability<select id="alias-state" disabled><option value="">All mappings</option><option value="ready">Has free capacity</option><option value="blocked">No eligible route</option></select></label>
+        <label>Minimum context (tokens)<input id="alias-context" type="number" min="0" step="1" placeholder="Any" disabled></label>
+        <button id="reset-aliases" type="button" class="secondary" disabled>Clear filters</button>
+      </div>
+      <p id="alias-count" class="result-count" role="status"></p>
       <div id="alias-catalog" class="list" aria-live="polite"></div>
     </section>
 
@@ -320,6 +447,11 @@
     <section class="details-grid" data-router-view="probes policy">
       <section class="panel" data-router-view="probes" aria-labelledby="probes-heading">
         <div class="section-heading"><div><p class="eyebrow">Qualification</p><h2 id="probes-heading" tabindex="-1">Recent probes</h2></div></div>
+        <div class="filter-strip">
+          <label>Find a probe<input id="probe-filter" type="search" placeholder="Route, stage or outcome" autocomplete="off" disabled></label>
+          <label>Probe records<select id="probe-kind" disabled><option value="">All records</option><option value="latest">Latest only</option><option value="failed">Last failures</option></select></label>
+          <label>Sort probes<select id="probe-order" disabled><option value="name">Route name</option><option value="age">Most recent</option><option value="latency">Slowest first</option></select></label>
+        </div>
         <div id="probes"></div>
       </section>
       <section class="panel" data-router-view="policy" aria-labelledby="policy-heading">
@@ -328,6 +460,29 @@
       </section>
     </section>
   </main>
+  <dialog id="preferences" aria-labelledby="preferences-heading">
+    <form id="preferences-form">
+      <div class="dialog-title"><h2 id="preferences-heading">Console preferences</h2><button type="button" class="secondary" data-close>Cancel</button></div>
+      <p class="section-note">These preferences apply to this browser. They do not change the running Router.</p>
+      <div class="preference-grid">
+        <label>Appearance<select name="theme"><option value="light">Light</option><option value="dark">Dark</option><option value="system">Match device</option></select></label>
+        <label>Spacing<select name="density"><option value="normal">Comfortable</option><option value="compact">Compact</option></select></label>
+        <label>Refresh status<select name="refresh"><option value="default">Default for this console</option><option value="0">Manual only</option><option value="5">Every 5 seconds</option><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60">Every minute</option></select></label>
+        <label>Start on<select name="start"><option value="overview">Overview</option><option value="auto">Auto mode</option><option value="routes">Routes</option><option value="routing">Routing policies</option><option value="aliases">Model aliases</option><option value="telemetry">Request telemetry</option><option value="probes">Recent probes</option></select></label>
+        <label>Default route layout<select name="layout"><option value="cards">Cards</option><option value="rows">Rows</option></select></label>
+        <label>Events per page<select name="limit"><option value="30">30 events</option><option value="10">10 events</option><option value="50">50 events</option><option value="100">100 events</option></select></label>
+      </div>
+      <p class="section-note">Default refresh is every 5 seconds for signed-in accounts and manual for bearer access. Polling pauses in hidden tabs.</p>
+      <div class="dialog-actions"><button id="reset-preferences" class="secondary" type="button">Restore defaults</button><button type="submit">Save preferences</button></div>
+    </form>
+  </dialog>
+  <dialog id="finder" aria-labelledby="finder-heading">
+    <div class="dialog-title"><h2 id="finder-heading">Find in console</h2><button class="secondary" type="button" data-close>Close</button></div>
+    <label class="sr-only" for="finder-input">Search sections, routes, aliases and policies</label>
+    <input type="search" id="finder-input" placeholder="Sections, routes, aliases or policies" autocomplete="off" spellcheck="false">
+    <div id="finder-results"></div>
+    <p class="section-note">Use ↑ and ↓ to move, Enter to open or Esc to close.</p>
+  </dialog>
   <script src="/assets/config-storage.js"></script>
   <script src="/assets/dashboard.js"></script>
 </body>

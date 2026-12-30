@@ -44,8 +44,8 @@ def main():
         with start(binary, state):
             assert sorted(catalog(client_key)) == ["auto", "layout-chat"]
             for _ in range(50):
-                status, _, _ = request(INFERENCE_PORT, "/v1/chat/completions", "POST",
-                    {"model": "layout-chat", "max_tokens": 16, "messages": [{"role":"user","content":"Hi fixture"}]},
+                status, headers, _ = request(INFERENCE_PORT, "/v1/chat/completions", "POST",
+                    {"model": "auto", "max_tokens": 16, "messages": [{"role":"user","content":"Hi fixture"}]},
                     {"Authorization": f"Bearer {client_key}"})
                 if status == 200:
                     break
@@ -53,7 +53,7 @@ def main():
                 time.sleep(0.1)
             else:
                 raise AssertionError("controlled local model never replied")
-            browser("active", account | {"endpoint": endpoint})
+            browser("active", account | {"endpoint": endpoint, "request_id": headers["x-request-id"]})
             assert sorted(catalog(client_key)) == ["auto", "layout-chat"], "removal remains staged until restart"
         with start(binary, state):
             assert catalog(client_key) == [], "staged endpoint removal takes effect at explicit restart"

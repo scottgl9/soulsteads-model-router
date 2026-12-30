@@ -62,8 +62,8 @@ every server before writing a new configuration and probes streaming.
 Use `--stream` to require a verified stream on every server, or `--tools`
 to enable tool requests on servers that pass a function call check. With
 `--tools`, at least one eligible server must pass. The model ID for
-clients is `auto`. Run the printed startup command, then check **Routes**
-or **Automatic model selection** under **Model endpoints** in the console.
+clients is `auto`. Run the printed startup command, then open
+[Auto mode](OPERATOR-CONSOLE.md#configure-and-inspect-auto) in the console.
 The capacity counts update with Dashboard status and use the latest route
 checks. The Dashboard's **Refresh** button reads status without probing servers.
 
@@ -105,9 +105,39 @@ soulsteads-router setup connect http://127.0.0.1:8001 --model NEW_MODEL \
 After either change, restart Router to serve the updated model. Router
 verifies the proposed endpoint before replacing the saved route.
 
-An existing managed config can stage auto with `setup auto DIR`. To
-withdraw the auto alias, run `setup auto DIR --disable`. Restart after
-either change. Existing endpoint aliases and the setup key remain usable.
+### Reserve an endpoint for direct requests
+
+For the two-server setup above, check the saved choices, then keep
+`local-2` available only through its own model ID.
+
+```bash
+state="$HOME/.soulsteads/router"
+soulsteads-router setup auto "$state" --show
+soulsteads-router setup auto "$state" --exclude local-2
+soulsteads-router setup auto "$state" --show
+```
+
+The output lists the saved candidates and exclusions, endpoint features
+and context limits. It omits addresses and credentials. The second report
+should list `local-2` under `excluded` and `local-1` under `candidates`.
+Restart Router and check **Auto mode**. A client using `auto` can now reach
+only `local-1`. The setup key and both individual aliases still work.
+
+- `--exclude local-2,local-3` replaces the list of reserved aliases.
+  Use the exact local aliases printed by `--show`.
+- `--include-all` clears the list. Context and capability checks still apply.
+- `--context 4096` sets the shared token limit without changing exclusions.
+- `--disable` withdraws the generated alias and clears Vela. Run
+  `soulsteads-router setup auto "$state"` to enable it again. The reserved
+  aliases stay excluded. Restart after each configuration change.
+
+For a hand-written policy, set `auto_alias.exclude_routes` to a list of
+distinct local or Headroom **route names**, as defined under `routes`.
+For example, `exclude_routes: [gpu-large]` keeps that route out of the
+generated pool. Explicit alias mappings and their grants still apply.
+Run `soulsteads-router --check-config CONFIG.yaml` before restarting.
+The managed setup commands use endpoint aliases and handle route names
+for you.
 
 An alias in `/v1/models` is configured for the client. **Automatic model
 selection** distinguishes available, busy and unavailable backends. Router
@@ -135,7 +165,7 @@ soulsteads-router setup vela "$state" --share-last-message \
   --code local-1 --write local-2 --general local-3
 ```
 
-On the local console, open **Model endpoints → Vela routing preference**
+On the local console, open **Auto mode → Vela routing preference**
 to preview and save the same settings. Choose a different Vela port only
 if your host runs it there. Save, then restart Router to apply. To disable
 the preference, run `soulsteads-router setup vela "$state" --disable` or
@@ -174,7 +204,9 @@ export SOULSTEADS_ROUTER_DASHBOARD_STATE_DIR="$state/dashboard"
 SOULSTEADS_ROUTER_FIRST_ENDPOINT=1 soulsteads-router "$state/config.yaml"
 ```
 
-Open [the local console](http://127.0.0.1:4012/dashboard). Read
+If the startup message offers a private setup launcher, open that file on
+the Router host to create your username and password. For manual enrollment,
+open [the local console](http://127.0.0.1:4012/dashboard). Read
 `$state/dashboard/setup-code` from a second terminal and enter it as the **One-time enrollment code** to create your
 operator account. On later sign-ins use your operator credential, not that
 code or the inference key.

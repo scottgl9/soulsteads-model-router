@@ -355,7 +355,13 @@ try {
   await page.getByRole("heading", { name: "Sign in" }).waitFor();
   assert.equal(await page.getByLabel("One-time enrollment code").isVisible(), false);
   assert.equal((await context.cookies(`${origin}/dashboard`)).length, 0);
-  await page.getByLabel("Sign-in method").selectOption("password");
+  await page.locator("#operator-fields:enabled").waitFor();
+  if (await page.getByLabel("Sign-in method").isVisible()) {
+    await page.getByLabel("Sign-in method").selectOption("password");
+  } else {
+    assert.equal(await page.locator("#operator-method").inputValue(), "password",
+      "a password-only account is already on the password form");
+  }
   assert.equal(await page.locator("#operator-notice").textContent(), "");
   assert.equal(await page.locator("#operator-fields").evaluate((fieldset) => fieldset.disabled), false);
   assert.equal(await page.getByRole("button", {name: "Sign in"}).isEnabled(), true);

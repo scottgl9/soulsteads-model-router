@@ -196,7 +196,28 @@ try {
         { name: "zeta-unobserved", priority: 1, fallback_only: false, enabled: true },
       ] },
     },
-    credentials: { "private-operator-name": { class: "private-class", operator: true, aliases: { "private-alias": [] } } },
+    credentials: {
+      "private-operator-name": { class: "private-class", operator: true, aliases: {
+        "private-alias": [], "choose": [{route:"alpha-healthy"}, {route:"beta-full"}],
+      } },
+      restricted: { aliases: { choose: [{route:"beta-full"}] } },
+    },
+    auto_selection: {
+      mode: "active", name: "choose", context_limit: 4096, streaming: true, tools: true,
+      preferences: {code:"coding", write:null, general:null},
+      routes: {
+        "alpha-healthy": {included:true, context_limit:8192, streaming:true, tools:false, reason:null},
+        "beta-full": {included:true, context_limit:4096, streaming:true, tools:true, reason:"full"},
+        "gamma-degraded": {included:false, context_limit:2048, streaming:false, tools:false, reason:"context"},
+      },
+    },
+    realtime_telemetry: {
+      events: Array.from({length:35}, (_, index) => ({
+        seq: 35 - index, elapsed_ms:index * 7, age_seconds:index * 5,
+        stage:index % 2 ? "request_accepted" : "request_completed", route:"alpha-healthy",
+        request_id:"triage-event-" + Math.floor(index / 2),
+      })),
+    },
     routing_policies: {
       "fixture-routing-alias": {
         projection: {
@@ -260,7 +281,58 @@ try {
   assert.match(await page.locator("#summary").innerText(), /Eligible now/);
   assert.match(await page.locator("#alias-catalog").innerText(), /fixture-catalog-alias[\s\S]*Context limit[\s\S]*4,096[\s\S]*beta-full[\s\S]*Fallback only/);
   assert.doesNotMatch(await page.locator("#alias-catalog").innerText(), /private-alias|private-operator-name/);
+  // The bearer console may inspect a pool but must never offer setup writes.
+  assert.ok(await page.locator("#auto-readonly").isVisible());
+  assert.ok(await page.locator("#auto-configure").isHidden());
+  assert.match(await page.locator("#auto-result").innerText(), /1 of 2 pool routes available/);
+  assert.match(await page.locator("#auto-members").innerText(), /At capacity[\s\S]*Below the pool/);
+  await page.locator("#auto-client").selectOption("restricted");
+  assert.match(await page.locator("#auto-members").innerText(), /No matching client grant/);
+  assert.match(await page.locator("#auto-result").innerText(), /0 of 2/);
+  await page.locator("#auto-reset").click();
+  await page.locator("#auto-tools").check();
+  assert.match(await page.locator("#auto-members").innerText(), /No tool support/);
+  await page.locator("#auto-reset").click();
+  await page.locator("#auto-order summary").click();
+  assert.match(await page.locator("#auto-preferences").innerText(), /Programming → coding/);
+
+  // Sorting and filtering only change this local snapshot.
+  await page.locator("#route-order").selectOption("attention");
+  assert.match(await page.locator("#routes h3").first().innerText(), /gamma-degraded/);
+  await page.locator("#route-order").selectOption("capacity");
+  assert.match(await page.locator("#routes h3").first().innerText(), /alpha-healthy/);
+  await page.locator("#route-order").selectOption("name");
+  await page.locator("#probe-kind").selectOption("failed");
+  assert.equal(await page.locator("#probes [data-kind]").count(), 1);
+  await page.locator("#probe-filter").fill("gamma");
+  assert.match(await page.locator("#probes").innerText(), /No probes match/);
+  await page.locator("#probe-filter").clear();
+  await page.locator("#probe-kind").selectOption("");
+  await page.locator("#probe-order").selectOption("latency");
+  assert.equal(await page.locator("#probes [data-kind]").first().getAttribute("data-kind"), "failed");
+  const events = page.locator("#realtime-telemetry");
+  await events.getByText("Next events").click();
+  assert.match(await events.innerText(), /Showing 31–35 of 35/);
+  await events.getByText("Previous events").click();
+  await page.locator("#telemetry-stage").selectOption("request_completed");
+  await page.locator("#telemetry-window").selectOption("60");
+  await page.locator("#telemetry-order").selectOption("elapsed");
+  assert.equal(await events.locator("li").count(), 7);
+  assert.match(await events.locator("li").first().innerText(), /triage-event-6/);
+  await events.getByRole("button", {name:"Trace request"}).first().click();
+  assert.equal(await page.locator("#request-trace li").count(), 2, "a trace includes other stages");
+  await page.locator("#reset-telemetry").click();
+  assert.ok(await page.locator("#request-trace").isHidden());
+  await showAllPanels(page);
   const aliasCatalog = page.locator("#alias-catalog");
+  await page.locator("#alias-state").selectOption("blocked");
+  assert.match(await aliasCatalog.innerText(), /unresolved-alias/);
+  assert.doesNotMatch(await aliasCatalog.innerText(), /fixture-catalog-alias/);
+  await page.locator("#alias-context").fill("2048");
+  assert.match(await aliasCatalog.innerText(), /No aliases match/);
+  await page.locator("#alias-state").selectOption("ready");
+  assert.match(await page.locator("#alias-count").innerText(), /Showing 1 of 2/);
+  await page.locator("#reset-aliases").click();
   const mapSearch = page.getByRole("searchbox", { name: "Search aliases" });
   await mapSearch.fill("43902");
   assert.deepEqual(await aliasCatalog.getByRole("heading", { level: 3 }).allTextContents(), ["fixture-catalog-alias"]);
@@ -494,6 +566,12 @@ try {
   assert.match(await page.locator("#notice").innerText(), /Signed out/);
   assert.match(await page.locator("#routes").innerText(), /No route data loaded/);
   assert.match(await page.locator("#alias-catalog").innerText(), /No alias data loaded/);
+  assert.ok(await page.locator("#auto-panel").isHidden());
+  assert.equal(await page.locator("#auto-client option").count(), 1);
+  assert.equal(await page.locator("#auto-members").textContent(), "");
+  assert.equal(await page.locator("#auto-observations").textContent(), "");
+  assert.equal(await page.locator("#auto-preferences").textContent(), "");
+  assert.doesNotMatch(await page.locator("body").textContent(), /triage-event-|private-operator-name|alpha-healthy/);
   assert.equal(await page.locator("#refresh-button").isDisabled(), true);
   assert.equal(await page.evaluate((key) => document.documentElement.textContent.includes(key), operatorKey), false);
   assert(seen.every(({ url, method }) => url.origin === base && !url.search && method === "GET"));
