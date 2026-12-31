@@ -114,6 +114,8 @@ trace a recent routing decision.
 
 ## Guides
 
+[Use Agent Manager for managed sign-in](docs/manager-sign-in.md)
+
 - [Architecture](docs/ARCHITECTURE.md): public component boundaries and request paths.
 - [Setup](docs/SETUP.md): build, configuration, first request, and service installer.
 - [Compatibility](docs/COMPATIBILITY.md): endpoints, supported request shapes, limits.

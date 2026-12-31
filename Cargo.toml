@@ -13,6 +13,7 @@ path = "src/main.rs"
 otel = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
 
 [dependencies]
+url = "2"
 axum = { version = "0.8", features = ["macros", "multipart"] }
 async-stream = "0.3"
 base64 = "0.22"
