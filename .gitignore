@@ -6,3 +6,7 @@ __pycache__/
 /config/soulsteads-router.local.yaml
 /.env
 /.serena/
+
+# Host-private Manager identity profile
+manager-auth.json
+manager-auth.required

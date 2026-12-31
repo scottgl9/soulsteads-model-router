@@ -44,6 +44,7 @@ mod reload;
 mod storage;
 
 struct Console {
+    managed: Option<crate::managed::Managed>,
     routing_review: Option<Mutex<Option<reload::Review>>>,
     storage_reviews: crate::config_reviews::Reviews<[u8; 32], storage::Review>,
     storage_worker: Semaphore,
@@ -219,12 +220,88 @@ async fn browser_boundary(State(console): State<Shared>, request: Request, next:
             StatusCode::FORBIDDEN,
             "Use the local operator console origin.",
         )
+    } else if let Some(managed) = &console.managed {
+        manager_request(&console, managed, request, next).await
     } else {
         next.run(request).await
     };
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn manager_request(
+    console: &Console,
+    managed: &crate::managed::Managed,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path();
+    if path.starts_with("/dashboard/login")
+        || path == "/dashboard/setup"
+        || path == "/dashboard/setup/key"
+        || path == "/dashboard/auth-options"
+        || path == crate::local_registration::PATH
+        || request.headers().contains_key(header::AUTHORIZATION)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let logout = path == "/dashboard/logout" && request.method() == Method::POST;
+    let handle = match managed
+        .enter(
+            request.headers(),
+            request.uri(),
+            request.method(),
+            "/dashboard",
+            logout,
+            |account| {
+                let current = console
+                    .accounts
+                    .lock()
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                    .password_username()
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                if current.as_deref() != Some(account) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                // Keep the operator cookie private so only this gate can present it.
+                let cookie = console
+                    .new_session(&HeaderMap::new())
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                cookie
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.split(';').next())
+                    .map(str::to_owned)
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+            },
+        )
+        .await
+    {
+        Ok(value) => value,
+        Err(reply) => return crate::managed::private_response(reply),
+    };
+    if path == "/dashboard/account/credentials" {
+        return if request.method() == Method::GET {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::FORBIDDEN
+        }
+        .into_response();
+    }
+    let prior = logout.then(|| request.headers().clone());
+    let mut value = HeaderValue::from_str(&handle).expect("generated cookie");
+    value.set_sensitive(true);
+    request.headers_mut().insert(header::COOKIE, value);
+    if !logout && !console.signed_in(request.headers()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().remove(header::SET_COOKIE);
+    if let Some(original) = prior {
+        managed.logout(&original).await;
+    }
     response
 }
 
@@ -1434,6 +1511,16 @@ pub(super) async fn from_env(
         launch_directory(&dir)?;
     }
     let accounts = Accounts::open(&dir)?;
+    let local_owner = accounts.password_username()?;
+    let managed = crate::managed::Managed::load(&dir, &origin, local_owner.as_deref())?;
+    if managed.is_some()
+        && (local_owner.is_none() || accounts.needs_setup()? || manager_origin.is_some())
+    {
+        return Err(io::Error::other(
+            "Manager sign-in requires an enrolled named dashboard owner and HTTPS",
+        )
+        .into());
+    }
     let require_code = match env::var("SOULSTEADS_ROUTER_REQUIRE_SETUP_CODE").as_deref() {
         Ok("1") => true,
         Ok("0") | Err(env::VarError::NotPresent) => false,
@@ -1457,6 +1544,7 @@ pub(super) async fn from_env(
     };
     let needs_setup = AtomicBool::new(accounts.needs_setup()?);
     let console = Arc::new(Console {
+        managed,
         routing_review,
         storage_reviews: Default::default(),
         storage_worker: Semaphore::new(1),

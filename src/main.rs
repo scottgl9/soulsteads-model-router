@@ -68,6 +68,9 @@ mod loopback_cookie;
 #[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/local_registration.rs"]
 mod local_registration;
+#[rustfmt::skip]
+#[path="../vendor/managed-sign-in/managed.rs"]
+mod managed;
 mod dashboard_auth;
 mod dashboard_onboard;
 mod embedding_audio;
