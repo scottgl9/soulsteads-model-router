@@ -610,6 +610,7 @@ fn request_fits_with_prompt_sizing<'a>(
         config::RoutingEndpoint::Responses => {
             let Ok((
                 stream,
+                _reserve,
                 required_context,
                 needs_tools,
                 needs_responses_json_schema,
