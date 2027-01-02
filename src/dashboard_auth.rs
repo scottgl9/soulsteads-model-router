@@ -1512,7 +1512,7 @@ pub(super) async fn from_env(
     }
     let accounts = Accounts::open(&dir)?;
     let local_owner = accounts.password_username()?;
-    let managed = crate::managed::Managed::load(&dir, &origin, local_owner.as_deref())?;
+    let managed = crate::managed::Managed::inspect(&dir, &origin, local_owner.as_deref())?;
     if managed.is_some()
         && (local_owner.is_none() || accounts.needs_setup()? || manager_origin.is_some())
     {
@@ -1543,6 +1543,10 @@ pub(super) async fn from_env(
         None
     };
     let needs_setup = AtomicBool::new(accounts.needs_setup()?);
+    // A rejected first setup must leave local enrollment available.
+    if let Some(client) = &managed {
+        client.persist_required(&dir)?;
+    }
     let console = Arc::new(Console {
         managed,
         routing_review,
