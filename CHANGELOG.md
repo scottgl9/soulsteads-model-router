@@ -1,8 +1,11 @@
 # Changelog
 
-## 0.5.1
+## 0.6.0-pre
 
-Changes since [`v0.5.0`](https://github.com/soulsteads/soulsteads-model-router/releases/tag/v0.5.0).
+Connect dashboard ownership and product roles to Manager. Wait for dashboard readiness before committing managed sign-in and reserve prompt space when fitting output to short context windows.
+
+### Earlier packaging changes
+
 
 ### Packaging and installation
 
