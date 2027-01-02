@@ -152,7 +152,7 @@ async fn chat_inner(
         .tokenizers
         .get(&alias_name)
         .map(|t| t.as_ref());
-    let (stream, _reserve, required_context, needs) =
+    let (stream, reserve, required_context, needs) =
         match validate_request(&request, alias, tokenizer, default_thinking) {
             Ok(x) => x,
             Err(e) => {
@@ -186,6 +186,7 @@ async fn chat_inner(
             return error;
         }
     };
+    ResponseContract::Chat.apply_small_window_limit(&mut request, reserve);
     strip_tool_call_history_indexes(&mut request);
     let started = Instant::now();
     let class_permit = Arc::new(class_permit);
@@ -414,6 +415,7 @@ async fn responses_inner(
         .map(|t| t.as_ref());
     let (
         stream,
+        reserve,
         required_context,
         needs_tools,
         needs_responses_json_schema,
@@ -425,6 +427,7 @@ async fn responses_inner(
             return crate::validation::explain_context_rejection(error, &alias_name);
         }
     };
+    ResponseContract::Responses.apply_small_window_limit(&mut request, reserve);
     let affinity_key = match affinity_key(&headers, &credential, &alias_name) {
         Ok(value) => value,
         Err(error) => {

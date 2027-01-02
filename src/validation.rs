@@ -218,7 +218,7 @@ struct ContextRejection {
 
 /// A small model still needs space for a prompt when the client omits its
 /// output limit. Keep the existing 4096-token reserve on larger windows.
-pub(super) fn default_output_reserve(limit: u32) -> u32 {
+fn default_output_reserve(limit: u32) -> u32 {
     (limit / 2).clamp(1, 4096)
 }
 
@@ -260,10 +260,17 @@ fn validate_context(
     prompt: Option<PromptEstimate>,
     reserve: u64,
     limit: u32,
-) -> Result<u32, Response> {
-    let required = prompt
-        .map_or(0, |value| value.tokens)
-        .saturating_add(reserve);
+    automatic: bool,
+) -> Result<(u32, u32), Response> {
+    let input = prompt.map_or(0, |value| value.tokens);
+    // A long channel history can outgrow the input half of a short window.
+    // Leave at least one output token so a full prompt is still rejected.
+    let reserve = if automatic && reserve < 4096 {
+        reserve.min(u64::from(limit).saturating_sub(input).max(1))
+    } else {
+        reserve
+    };
+    let required = input.saturating_add(reserve);
     if required > u64::from(limit) {
         return Err(context_rejection(
             limit,
@@ -273,7 +280,7 @@ fn validate_context(
             "This request exceeds the context window. Shorten the conversation or reduce the requested output tokens.",
         ));
     }
-    Ok(required as u32)
+    Ok((reserve as u32, required as u32))
 }
 
 // Only serving handlers call this after alias authorization. Candidate checks
@@ -559,9 +566,10 @@ pub(crate) fn validate_request_with_prompt_sizing(
             "Image input is unsupported for this alias",
         ));
     }
-    let max = object
+    let requested = object
         .get("max_completion_tokens")
-        .or_else(|| object.get("max_tokens"))
+        .or_else(|| object.get("max_tokens"));
+    let max = requested
         .map(Value::as_u64)
         .unwrap_or_else(|| Some(u64::from(default_output_reserve(alias.context_limit))))
         .ok_or_else(|| {
@@ -636,10 +644,15 @@ pub(crate) fn validate_request_with_prompt_sizing(
         estimate.tokens = estimate.tokens.saturating_add(image_count * 16_384);
         Ok(estimate)
     })?;
-    let required_context = validate_context(estimated_prompt, max, alias.context_limit)?;
+    let (reserve, required_context) = validate_context(
+        estimated_prompt,
+        max,
+        alias.context_limit,
+        requested.is_none(),
+    )?;
     Ok((
         stream,
-        max as u32,
+        reserve,
         required_context,
         RequestCapabilities {
             image: image_count > 0,
@@ -778,7 +791,7 @@ pub(super) fn validate_responses_request(
     alias: &config::Alias,
     tokenizer: Option<&Tokenizer>,
     default_thinking: bool,
-) -> Result<(bool, u32, bool, bool, bool), Response> {
+) -> Result<(bool, u32, u32, bool, bool, bool), Response> {
     validate_responses_request_with_prompt_sizing(
         request,
         alias,
@@ -793,7 +806,7 @@ pub(crate) fn validate_responses_request_with_prompt_sizing(
     alias: &config::Alias,
     prompt_sizing: PromptSizing<'_>,
     default_thinking: bool,
-) -> Result<(bool, u32, bool, bool, bool), Response> {
+) -> Result<(bool, u32, u32, bool, bool, bool), Response> {
     let object = request.as_object().ok_or_else(|| {
         json_error(
             StatusCode::BAD_REQUEST,
@@ -959,8 +972,8 @@ pub(crate) fn validate_responses_request_with_prompt_sizing(
                 "stream must be boolean",
             )
         })?;
-    let max = object
-        .get("max_output_tokens")
+    let requested = object.get("max_output_tokens");
+    let max = requested
         .map(Value::as_u64)
         .unwrap_or_else(|| Some(u64::from(default_output_reserve(alias.context_limit))))
         .ok_or_else(|| {
@@ -1276,9 +1289,11 @@ pub(crate) fn validate_responses_request_with_prompt_sizing(
             });
         Ok(PromptEstimate::new(tokenized, fallback))
     })?;
-    let required = validate_context(estimated, max, alias.context_limit)?;
+    let (reserve, required) =
+        validate_context(estimated, max, alias.context_limit, requested.is_none())?;
     Ok((
         stream,
+        reserve,
         required,
         needs_tools,
         needs_responses_json_schema,

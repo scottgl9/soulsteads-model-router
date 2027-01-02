@@ -18,8 +18,7 @@ pub(super) enum ResponseContract {
 impl ResponseContract {
     // Enforce a reduced automatic reserve at the provider, too. Keep larger
     // windows and every explicit client limit unchanged.
-    pub(super) fn apply_small_window_limit(self, body: &mut Value, context_limit: u32) {
-        let reserve = crate::validation::default_output_reserve(context_limit);
+    pub(super) fn apply_small_window_limit(self, body: &mut Value, reserve: u32) {
         if reserve == 4096 {
             return;
         }
@@ -524,7 +523,6 @@ pub(super) async fn forward_validated(
             ));
         };
         let mut body = request.clone();
-        contract.apply_small_window_limit(&mut body, alias.context_limit);
         body["model"] = Value::String(candidate.config.model.clone());
         if candidate.config.kind == config::RouteKind::Cloud
             && let Some(object) = body.as_object_mut()

@@ -403,11 +403,21 @@ Results explicitly defer `runtime_availability`, configured `tokenizer_context`,
 provider account/network facts and unavailable Copilot request capabilities.
 
 When a client omits the output limit on a managed Chat or Responses request,
-the router reserves half the alias context window, rounded down to at least
-one token and capped at 4,096. For example, a 4,096-token alias reserves 2,048
-for output and leaves 2,048 for input. The router forwards this smaller cap
-as `max_tokens` or `max_output_tokens`. Set a smaller explicit output limit
-if the prompt needs more space. Explicit limits still have to fit.
+the router reserves 4,096 tokens on aliases with at least 8,192 tokens of
+context. Smaller aliases reserve up to half the window, rounded down, or the
+space left after sizing the prompt, whichever is smaller. A 4,096-token
+alias with a 2,664-token input allows 1,432 tokens for output. The router
+forwards the smaller cap as `max_tokens` or `max_output_tokens`. At least one
+output token must fit. Explicit output limits are never reduced.
+
+If a short question fails in a long chat, inspect the router's context
+rejection for `count_method` and `estimated_input_tokens`. The input includes
+history. With `conservative_bytes`, an estimate can exceed the window even
+when the model could process the text. To measure with the model's tokenizer,
+set the alias's `tokenizer.file` to the absolute path of its verified
+`tokenizer.json` and `tokenizer.sha256` to its full SHA-256 digest. Reload
+the configuration and retry. If the input still fills the window, start a
+shorter conversation or choose a model with a larger context.
 
 With a configured tokenizer, only prompt sizing is deferred. The parsed completion
 reserve (including the default) must still fit the declared alias context and at
