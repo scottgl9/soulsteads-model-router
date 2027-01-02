@@ -16,6 +16,22 @@ pub(super) enum ResponseContract {
 }
 
 impl ResponseContract {
+    // Enforce a reduced automatic reserve at the provider, too. Keep larger
+    // windows and every explicit client limit unchanged.
+    pub(super) fn apply_small_window_limit(self, body: &mut Value, reserve: u32) {
+        if reserve == 4096 {
+            return;
+        }
+        let field = match self {
+            Self::Chat if body.get("max_completion_tokens").is_none() => "max_tokens",
+            Self::Responses => "max_output_tokens",
+            _ => return,
+        };
+        if body.get(field).is_none() {
+            body[field] = json!(reserve);
+        }
+    }
+
     fn path(self) -> &'static str {
         match self {
             Self::Chat => "chat/completions",
