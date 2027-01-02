@@ -1044,7 +1044,11 @@ fn routing_repair_tokenizer_default_reserve_and_non_context_validation() {
             "max_output_tokens"
         };
         for (alias_limit, route_limit, rejected) in [
-            (4095, 32768, true),
+            // The alias reserves half of a short window. A narrower route
+            // must still fit that reserve before tokenization can be deferred.
+            (4095, 32768, false),
+            (4096, 2047, true),
+            (4096, 2048, false),
             (32768, 4095, true),
             (4096, 4096, false),
         ] {

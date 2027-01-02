@@ -216,6 +216,12 @@ struct ContextRejection {
     message: &'static str,
 }
 
+/// A small model still needs space for a prompt when the client omits its
+/// output limit. Keep the existing 4096-token reserve on larger windows.
+pub(super) fn default_output_reserve(limit: u32) -> u32 {
+    (limit / 2).clamp(1, 4096)
+}
+
 #[allow(clippy::result_large_err)]
 fn validate_reserve(reserve: u64, limit: u32) -> Result<(), Response> {
     let (reason, message) = if reserve == 0 {
@@ -557,7 +563,7 @@ pub(crate) fn validate_request_with_prompt_sizing(
         .get("max_completion_tokens")
         .or_else(|| object.get("max_tokens"))
         .map(Value::as_u64)
-        .unwrap_or(Some(4096))
+        .unwrap_or_else(|| Some(u64::from(default_output_reserve(alias.context_limit))))
         .ok_or_else(|| {
             json_error(
                 StatusCode::BAD_REQUEST,
@@ -956,7 +962,7 @@ pub(crate) fn validate_responses_request_with_prompt_sizing(
     let max = object
         .get("max_output_tokens")
         .map(Value::as_u64)
-        .unwrap_or(Some(4096))
+        .unwrap_or_else(|| Some(u64::from(default_output_reserve(alias.context_limit))))
         .ok_or_else(|| {
             json_error(
                 StatusCode::BAD_REQUEST,

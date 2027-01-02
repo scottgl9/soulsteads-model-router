@@ -170,7 +170,7 @@ model](#route-generation-with-a-decision-model). Each uses its own request and a
 - The judge is a managed local chat alias, including a qualified local Headroom adapter. Native cloud, passthrough and embedding judges are not accepted.
 - It receives a nonstreaming, tool-less request with a 128-token output cap: fixed selector instruction, optional operator guidance and serialized normalized inspection copy as untrusted task data.
 - The inspection copy merges one `extra_body` level and applies the managed thinking rewrite. It must fit within 32 KiB. Larger unmatched requests are rejected, not silently truncated or exported. No caller headers or client credentials are included.
-- Generation dispatch preserves the original body except for the selected model, then applies that provider's existing projection once.
+- Generation dispatch selects the model, applies the short-window output limit below when needed, then applies the provider's projection once.
 
 The judge must return exactly one JSON object as its assistant content:
 
@@ -401,6 +401,14 @@ the string shown):
 `target` is the planned logical target, not evidence that inference can run.
 Results explicitly defer `runtime_availability`, configured `tokenizer_context`,
 provider account/network facts and unavailable Copilot request capabilities.
+
+When a client omits the output limit on a managed Chat or Responses request,
+the router reserves half the alias context window, rounded down to at least
+one token and capped at 4,096. For example, a 4,096-token alias reserves 2,048
+for output and leaves 2,048 for input. The router forwards this smaller cap
+as `max_tokens` or `max_output_tokens`. Set a smaller explicit output limit
+if the prompt needs more space. Explicit limits still have to fit.
+
 With a configured tokenizer, only prompt sizing is deferred. The parsed completion
 reserve (including the default) must still fit the declared alias context and at
 least one enabled, authorized physical route with the required capabilities. An
