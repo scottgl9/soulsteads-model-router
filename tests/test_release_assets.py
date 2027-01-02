@@ -22,6 +22,10 @@ REPO, COMMIT = "soulsteads/soulsteads-model-router", "a"*40
 
 
 class ReleaseAssets(unittest.TestCase):
+    def test_prerelease_debian_order(self):
+        names = exports["expected_names"]("v0.6.0-pre", "linux-x86_64")
+        self.assertIn("soulsteads-model-router_0.6.0~pre-1_amd64.deb", names)
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.payload = self.root / "dist"

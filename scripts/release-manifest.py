@@ -14,28 +14,28 @@ _PLATFORM = runpy.run_path(str(Path(__file__).resolve().with_name("platform_comp
 
 PRODUCT = "soulsteads-model-router"
 PLATFORMS = {"linux-x86_64": "amd64", "linux-aarch64": "arm64", "macos-arm64": None, "macos-x86_64": None}
-SEMVER = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-CHECKSUM = re.compile(r"([0-9a-f]{64})  ([a-zA-Z0-9_+.-]+)")
+SEMVER = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-pre)?")
+CHECKSUM = re.compile(r"([0-9a-f]{64})  ([a-zA-Z0-9_+~.-]+)")
 
 
 def require_package_tag(tag):
     with (Path(__file__).resolve().parents[1] / "Cargo.toml").open("rb") as manifest:
         expected = "v" + tomllib.load(manifest)["package"]["version"]
     if tag != expected or not SEMVER.fullmatch(tag):
-        raise ValueError(f"Release tag must match the numeric package version in Cargo.toml ({expected}).")
+        raise ValueError(f"Release tag must match the package version in Cargo.toml ({expected}).")
 
 
 def payloads(tag, platform):
     version = f"-{tag}" if platform.startswith("macos-") else ""
     names = [f"{PRODUCT}{version}-{platform}.tar.gz"]
     if arch := PLATFORMS[platform]:
-        names.append(f"{PRODUCT}_{tag[1:]}-1_{arch}.deb")
+        names.append(f"{PRODUCT}_{tag[1:].replace('-', '~', 1)}-1_{arch}.deb")
     return names
 
 
 def expected_names(tag, platform=None):
     return _PLATFORM["expected_names"](tag, PLATFORMS, payloads, platform,
-                                       allow_debian_tilde=False)
+                                       allow_debian_tilde=True)
 
 
 pack = _PLATFORM["pack"]
@@ -44,7 +44,7 @@ pack = _PLATFORM["pack"]
 def generate_checksums(tag, directory, platform=None):
     require_package_tag(tag)
     _PLATFORM["generate_checksums"](directory, expected_names(tag, platform),
-                                     allow_debian_tilde=False)
+                                     allow_debian_tilde=True)
 
 
 def get_json(path):
